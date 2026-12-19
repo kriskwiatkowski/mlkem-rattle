@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileContributor: Kris Kwiatkowski
+
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "sha3_shim",
+    srcs = ["src/lib.rs"],
+    edition = "2021",
+    visibility = ["//visibility:public"],
+    deps = ["@crates//:sha3"],
+)
+
+rust_test(
+    name = "sha3_shim_test",
+    crate = ":sha3_shim",
+)

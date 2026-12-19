@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileContributor: Kris Kwiatkowski
+
+load("@rattle//bazel:rules.bzl", "rattle_join")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+
+# This is "the image" in the FFI README's "A library" sense: a plain
+# executable that links the Rattle exports (src/exports.rs) but has no
+# Rattle runtime of its own wired in yet. It must not be run directly
+# ("An executable that isn't joined dies before its main" — it did, by
+# segfaulting on the very first call, even to getConfig, which never
+# touches Rattle code at all); only the joined file below is runnable.
+rust_binary(
+    name = "mlkem_wrapper_rattle_image",
+    srcs = ["src/main.rs"],
+    edition = "2021",
+    tags = ["manual"],
+    # Links the Rattle-exported extern "C" functions (src/exports.rs) in
+    # directly; rules_rust picks up a cc_library's native code through
+    # its CcInfo provider.
+    deps = ["//:mlkem_exports"],
+)
+
+rattle_join(
+    name = "mlkem_wrapper_rattle",
+    crate = "//:mlkem_arith",
+    image = ":mlkem_wrapper_rattle_image",
+)
+
+# Rough wall-clock benchmark (src/bin/bench.rs) through the same exports;
+# see its header comment. Needs the same image/join two-step as the
+# wrapper above — bench_image must not be run directly.
+rust_binary(
+    name = "mlkem_bench_image",
+    srcs = ["src/bin/bench.rs"],
+    edition = "2021",
+    tags = ["manual"],
+    deps = ["//:mlkem_exports"],
+)
+
+rattle_join(
+    name = "mlkem_bench",
+    crate = "//:mlkem_arith",
+    image = ":mlkem_bench_image",
+)

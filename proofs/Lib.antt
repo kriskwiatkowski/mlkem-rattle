@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: MIT
+-- SPDX-FileContributor: Kris Kwiatkowski
+--
+-- Gives every proof obligation in this crate's plain-Rattle (`.rt`) files
+-- a first automatic try, per rattle/rattle/docs/GUIDE.md's "Proofs"
+-- section. Most of this crate's bounds/overflow goals are the ordinary
+-- kind this tactic is meant for (loop-invariant array indices, fixed-size
+-- buffer lengths); anything it can't close shows up as an unproved goal,
+-- which gets a hand-written one in proofs/ instead of relying on this.
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

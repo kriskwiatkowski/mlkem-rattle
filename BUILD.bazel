@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileContributor: Kris Kwiatkowski
+
+load("@rattle//bazel:rules.bzl", "rattle_exports", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "mlkem_arith",
+    deps = ["@rattle//library/std"],
+    # sha3_ffi.rt's `extern "Rust"` block calls into this crate (see its
+    # header comment and rattle-mlkem-port-notes.md for why SHA-3/SHAKE
+    # is an FFI boundary here rather than hand-ported Rattle code).
+    rust_deps = ["//sha3_shim:sha3_shim"],
+)
+
+rattle_test(
+    name = "mlkem_arith_test",
+    crate = ":mlkem_arith",
+    cc_deps = [],
+    # SHA-3/SHAKE is an FFI boundary (see sha3_ffi.rt); its foreign contract
+    # is taken as an axiom here, not proved. See rattle-mlkem-port-notes.md.
+    proved = False,
+)
+
+# Exports src/exports.rs's `extern "C"` functions as a cc_library, for the
+# ACVP wrapper binary (wrapper/) to link against. See the FFI README's "A
+# library" section and rattle-mlkem-port-notes.md.
+rattle_exports(
+    name = "mlkem_exports",
+    crate = ":mlkem_arith",
+    visibility = ["//visibility:public"],
+)
