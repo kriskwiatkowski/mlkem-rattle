@@ -1,0 +1,137 @@
+name: CI
+
+# Builds this port with the real Rattle compiler, runs its own unit/
+# round-trip tests, then validates it against all 240 official ACVP KAT
+# vectors for ML-KEM (FIPS 203) with the real `katwalk` tool — the same
+# vectors and pass/fail criteria mlkem-ref's own `cargo xtask kat` uses.
+#
+# RESOURCE NOTE: bootstrapping the Rattle compiler from source takes
+# 4-6 hours on 12 cores with 32 GiB RAM (see ../rattle/rattle/README.md).
+# That cost is paid once per pinned Rattle commit (RATTLE_REF below) and
+# cached afterwards; every run after a cache hit is fast. But the FIRST
+# run for a given RATTLE_REF needs a runner with that much CPU/RAM —
+# ordinary GitHub-hosted `ubuntu-latest` runners (2 cores, 7 GiB) will
+# not finish it. Use a self-hosted runner or a larger GitHub-hosted
+# runner for that first run (change `runs-on` below), then it's safe to
+# drop back down once the cache is warm. Bumping RATTLE_REF pays the
+# bootstrap cost again.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: {}
+
+env:
+  # Pinned anthropics/rattle commit this port is built against. Bump
+  # deliberately, not automatically — it invalidates the bootstrap cache
+  # below and re-pays the multi-hour bootstrap cost.
+  RATTLE_REF: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+  # Same katwalk version and crypto-test-vectors commit mlkem-ref's own
+  # `cargo xtask kat` pins (see its xtask/src/main.rs) — kept in step
+  # with that repo's pin so this port is checked against the same
+  # vectors.
+  KATWALK_VERSION: "0.0.15"
+  VECTORS_REPO: https://github.com/kriskwiatkowski/crypto-test-vectors.git
+  VECTORS_REF: 5435bd2d90b97d26d4a7bb91e106ce8bbc45af5d
+  BAZELISK_VERSION: "v1.27.0"
+
+jobs:
+  kat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out this port
+        uses: actions/checkout@v4
+        with:
+          path: mlkem-rattle
+
+      # Sibling of mlkem-rattle, matching MODULE.bazel's
+      # local_path_override (path = "../rattle/rattle").
+      - name: Check out pinned Rattle compiler source
+        uses: actions/checkout@v4
+        with:
+          repository: anthropics/rattle
+          ref: ${{ env.RATTLE_REF }}
+          path: rattle
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install bazelisk
+        run: |
+          curl -fsSL -o /usr/local/bin/bazel \
+            "https://github.com/bazelbuild/bazelisk/releases/download/${BAZELISK_VERSION}/bazelisk-linux-amd64"
+          chmod +x /usr/local/bin/bazel
+
+      - name: Cache the bootstrapped Rattle compiler
+        id: rattle-cache
+        uses: actions/cache@v4
+        with:
+          path: rattle/rattle/build
+          key: rattle-build-${{ runner.os }}-${{ env.RATTLE_REF }}
+
+      - name: Bootstrap Rattle (cache miss only — several hours)
+        if: steps.rattle-cache.outputs.cache-hit != 'true'
+        # The musl target is already added by the toolchain step above;
+        # this mirrors the upstream README's literal instructions anyway
+        # (`cd ../antt && rustup target add ...` from rattle/rattle), in
+        # case that ever stops being idempotent.
+        run: |
+          (cd antt && rustup target add x86_64-unknown-linux-musl)
+          cd rattle && ./bootstrap.sh
+        working-directory: rattle
+
+      - name: Build this port
+        run: bazel build //...
+        working-directory: mlkem-rattle
+
+      - name: Run unit / round-trip tests
+        run: |
+          bazel test //:mlkem_arith_test --test_output=errors
+        working-directory: mlkem-rattle
+
+      - name: Build the ACVP wrapper
+        run: bazel build //wrapper:mlkem_wrapper_rattle
+        working-directory: mlkem-rattle
+
+      - name: Install katwalk
+        run: |
+          cargo install --locked katwalk --version "${KATWALK_VERSION}" \
+            --root "${HOME}/kat-tools"
+          echo "${HOME}/kat-tools/bin" >> "$GITHUB_PATH"
+
+      - name: Check out pinned crypto-test-vectors
+        run: |
+          git clone --no-checkout "${VECTORS_REPO}" crypto-test-vectors
+          git -C crypto-test-vectors fetch --depth 1 origin "${VECTORS_REF}"
+          git -C crypto-test-vectors checkout --detach "${VECTORS_REF}"
+
+      - name: Run ACVP KAT validation (keyGen)
+        run: |
+          VECTORS=crypto-test-vectors/vectors/acvp/FIPS-203/keyGen
+          katwalk \
+            --wrapper "$(pwd)/mlkem-rattle/bazel-bin/wrapper/mlkem_wrapper_rattle" \
+            --in "${VECTORS}/prompt.json" \
+            --out keygen_out.json \
+            --expected "${VECTORS}/expectedResults.json"
+
+      - name: Run ACVP KAT validation (encapsDecap)
+        run: |
+          VECTORS=crypto-test-vectors/vectors/acvp/FIPS-203/encapsDecap
+          katwalk \
+            --wrapper "$(pwd)/mlkem-rattle/bazel-bin/wrapper/mlkem_wrapper_rattle" \
+            --in "${VECTORS}/prompt.json" \
+            --out encapsDecap_out.json \
+            --expected "${VECTORS}/expectedResults.json"
+
+      - name: Upload KAT result files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kat-results
+          path: |
+            keygen_out.json
+            encapsDecap_out.json

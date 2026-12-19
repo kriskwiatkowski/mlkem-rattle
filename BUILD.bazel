@@ -6,18 +6,15 @@ load("@rattle//bazel:rules.bzl", "rattle_exports", "rattle_library", "rattle_tes
 rattle_library(
     name = "mlkem_arith",
     deps = ["@rattle//library/std"],
-    # sha3_ffi.rt's `extern "Rust"` block calls into this crate (see its
-    # header comment and rattle-mlkem-port-notes.md for why SHA-3/SHAKE
-    # is an FFI boundary here rather than hand-ported Rattle code).
-    rust_deps = ["//sha3_shim:sha3_shim"],
 )
 
 rattle_test(
     name = "mlkem_arith_test",
     crate = ":mlkem_arith",
     cc_deps = [],
-    # SHA-3/SHAKE is an FFI boundary (see sha3_ffi.rt); its foreign contract
-    # is taken as an axiom here, not proved. See rattle-mlkem-port-notes.md.
+    # Not because of FFI in the crate anymore (there is none now — see
+    # src/keccak.rs) but because the #[test] harness itself does foreign
+    # I/O to print results; rattle_test's harness needs this regardless.
     proved = False,
 )
 

@@ -11,12 +11,13 @@
 // arithmetic panics on overflow rather than needing a hand-written proof
 // here, deferring that to follow-on work (see lib.rs's header comment).
 //
-// Hashing goes through the `sha3_ffi` FFI boundary (hash/kdf/prf_xof/
-// expand/sample_uniform); everything else here — NTT, sampling, PKE
-// encode/decode, the KEM wrappers — is genuine Rattle code, per the
-// scope decision in rattle-mlkem-port-notes.md.
+// Hashing goes through the `mlkem_hashing` module (hash/kdf/prf_xof/
+// expand/sample_uniform), which is itself genuine Rattle code backed by
+// keccak.rs — not an FFI boundary (see keccak.rs's header comment for
+// why that changed from the original scope decision in
+// rattle-mlkem-port-notes.md).
 
-use crate::sha3_ffi;
+use crate::mlkem_hashing;
 use crate::{
     MAX_K, N, compress, decode, decompress, dot, encode, inv_ntt, mat_vec, mul_ntt, ntt, padd,
     psub, sample_noise, vadd, DotScratch, MatVecScratch,
@@ -82,7 +83,7 @@ fn prf(s: &[u8], b: u8, out: &mut [u8]) {
     let mut buf = [0u8; 33];
     buf[..32].copy_from_slice(s);
     buf[32] = b;
-    sha3_ffi::prf_xof(&buf[..33], out);
+    mlkem_hashing::prf_xof(&buf[..33], out);
 }
 
 pub struct PkeGenScratch {
@@ -297,14 +298,14 @@ fn pke_gen(d: &[u8], p: &MLKEMParameters, ek: &mut [u8], dk: &mut [u8], sc: &mut
     sc.input[..d.len()].copy_from_slice(d);
     sc.input[32] = p.k as u8;
 
-    sha3_ffi::expand(&sc.input[..], &mut sc.rho, &mut sc.sigma);
+    mlkem_hashing::expand(&sc.input[..], &mut sc.rho, &mut sc.sigma);
 
     // Sample matrix A
     let mut i = 0;
     while i < p.k {
         let mut j = 0;
         while j < p.k {
-            sha3_ffi::sample_uniform(&sc.rho, i, j, &mut sc.ntt_a[i][j]);
+            mlkem_hashing::sample_uniform(&sc.rho, i, j, &mut sc.ntt_a[i][j]);
             j += 1;
         }
         i += 1;
@@ -369,7 +370,7 @@ fn pke_enc(ek: &[u8], m: &[u8], r: &[u8], p: &MLKEMParameters, c: &mut [u8], sc:
     while i < p.k {
         let mut j = 0;
         while j < p.k {
-            sha3_ffi::sample_uniform(&rho, j, i, &mut sc.ntt_a[i][j]);
+            mlkem_hashing::sample_uniform(&rho, j, i, &mut sc.ntt_a[i][j]);
             j += 1;
         }
         i += 1;
@@ -522,7 +523,7 @@ pub fn ml_kem_keygen(
         .copy_from_slice(&ws.keygen.ek_pke[..p.public_key_length]);
     offset += p.public_key_length;
 
-    sha3_ffi::hash(&ws.keygen.ek_pke[..p.public_key_length], &mut ws.keygen.h);
+    mlkem_hashing::hash(&ws.keygen.ek_pke[..p.public_key_length], &mut ws.keygen.h);
     dk[offset..offset + 32].copy_from_slice(&ws.keygen.h);
     offset += 32;
     dk[offset..offset + 32].copy_from_slice(z);
@@ -537,12 +538,12 @@ pub fn ml_kem_encaps(
     c: &mut [u8],
     ws: &mut Workspace,
 ) {
-    sha3_ffi::hash(&ek[..p.public_key_length], &mut ws.encaps.h_ek);
+    mlkem_hashing::hash(&ek[..p.public_key_length], &mut ws.encaps.h_ek);
 
     ws.encaps.input[..32].copy_from_slice(m);
     ws.encaps.input[32..].copy_from_slice(&ws.encaps.h_ek);
 
-    sha3_ffi::expand(&ws.encaps.input[..], &mut ws.encaps.k_out, &mut ws.encaps.r);
+    mlkem_hashing::expand(&ws.encaps.input[..], &mut ws.encaps.k_out, &mut ws.encaps.r);
 
     pke_enc(
         &ek[..p.public_key_length],
@@ -578,7 +579,7 @@ pub fn ml_kem_decaps(dk: &[u8], c: &[u8], p: &MLKEMParameters, k: &mut [u8; 32],
     ws.decaps.input[..32].copy_from_slice(&ws.decaps.m_prime);
     ws.decaps.input[32..].copy_from_slice(&h);
 
-    sha3_ffi::expand(&ws.decaps.input[..], &mut ws.decaps.k_prime, &mut ws.decaps.r_prime);
+    mlkem_hashing::expand(&ws.decaps.input[..], &mut ws.decaps.k_prime, &mut ws.decaps.r_prime);
 
     pke_enc(
         &ek_pke[..p.public_key_length],
@@ -603,7 +604,7 @@ pub fn ml_kem_decaps(dk: &[u8], c: &[u8], p: &MLKEMParameters, k: &mut [u8; 32],
         ws.decaps.input_rej[..32].copy_from_slice(&z);
         ws.decaps.input_rej[32..32 + p.ciphertext_length]
             .copy_from_slice(&c[..p.ciphertext_length]);
-        sha3_ffi::kdf(&ws.decaps.input_rej[..32 + p.ciphertext_length], k);
+        mlkem_hashing::kdf(&ws.decaps.input_rej[..32 + p.ciphertext_length], k);
     } else {
         k.copy_from_slice(&ws.decaps.k_prime);
     }
@@ -645,7 +646,7 @@ pub fn check_dk(dk: &[u8], p: &MLKEMParameters) -> bool {
     let h_stored = &dk[768 * p.k + 32..768 * p.k + 64];
 
     let mut h_computed = [0u8; 32];
-    sha3_ffi::hash(ek_pke, &mut h_computed);
+    mlkem_hashing::hash(ek_pke, &mut h_computed);
 
     let mut i = 0;
     while i < 32 {

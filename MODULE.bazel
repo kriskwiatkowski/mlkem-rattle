@@ -9,15 +9,9 @@ local_path_override(
     path = "../rattle/rattle",
 )
 
-# For the sha3_shim crate: vendors the `sha3` crate from crates.io so a
-# plain rust_library can depend on it, independent of Rattle's own
-# toolchain (Rattle has no package registry of its own; this is ordinary
-# rules_rust/Cargo territory, used only on the FFI-shim side of the
-# boundary described in rattle-mlkem-port-notes.md).
+# For wrapper/: the ACVP modulewrapper and benchmark binaries are plain
+# Rust (not Rattle) that link the Rattle exports via extern "C" (see
+# src/exports.rs and wrapper/BUILD.bazel). Neither depends on any
+# crates.io crate — no crate_universe vendoring is needed.
 bazel_dep(name = "rules_rust", version = "0.74.0")
-
-crate = use_extension("@rules_rust//crate_universe:extension.bzl", "crate")
-crate.spec(package = "sha3", version = "0.10")
-crate.from_specs()
-use_repo(crate, "crates")
 

@@ -8,16 +8,20 @@
 // arithmetic panics on overflow instead of needing an explicit proof
 // obligation discharged here, which keeps this feasibility pass close to
 // the original Rust. Moving these to plain Rattle (`.rt`, no dialect
-// attribute) to get real overflow-freedom proofs is follow-on work; see
-// fpr-build-modes-design.md in the EPCC side-session notes.
+// attribute) to get real overflow-freedom proofs is follow-on work.
 
 #![no_std]
 
-// FFI boundary to SHA3-256/512 and SHAKE-128/256, per the steering
-// decision recorded in rattle-mlkem-port-notes.md: hand-porting Keccak
-// is deferred, and the hash primitives are called via `extern "Rust"`
-// instead (see sha3_ffi.rt and ../sha3_shim).
-mod sha3_ffi;
+// Keccak-f[1600]/FIPS-202 (SHA3-256/512, SHAKE-128/256), ported from the
+// EPCC hash crate's 64-bit backend (see keccak.rs's header comment).
+// This used to be an `extern "Rust"` FFI call into sha3_shim/RustCrypto
+// (see rattle-mlkem-port-notes.md for that earlier design and why); it
+// is now a genuine Rattle port, no FFI boundary.
+mod keccak;
+
+// Thin mlkem-shaped wrappers (hash/kdf/prf_xof/expand/sample_uniform)
+// over keccak.rs, matching mlkem-ref's own naming.
+mod mlkem_hashing;
 
 // The rest of ML-KEM (polynomial arithmetic, PKE, the KEM wrappers), as
 // genuine Rattle code per the steering decision in
@@ -452,16 +456,15 @@ fn decompress_of_zero_is_zero() {
     assert_eq!(decompress(11, 0), 0);
 }
 
-// Exercises the FFI call all the way through: Rattle -> extern "Rust" ->
-// sha3_shim -> RustCrypto's sha3 crate. Same NIST SHA3-256("") known
-// answer as sha3_shim's own standalone test, checked again from this
-// side of the boundary so a broken `mod`/link wiring would fail loudly
-// here instead of only showing up once the rest of ML-KEM is ported.
+// Exercises the mlkem_hashing -> keccak module boundary (not just keccak.rs's
+// own tests): same NIST SHA3-256("") known answer, checked again from
+// this side so a broken `mod`/wiring issue between the two would fail
+// loudly here instead of only showing up once the rest of ML-KEM is used.
 #[test]
-fn sha3_ffi_hash_of_empty_matches_nist() {
+fn mlkem_hashing_hash_of_empty_matches_nist() {
     let input: [u8; 0] = [];
     let mut out = [0u8; 32];
-    sha3_ffi::hash(&input, &mut out);
+    mlkem_hashing::hash(&input, &mut out);
     let expected: [u8; 32] = [
         0xa7, 0xff, 0xc6, 0xf8, 0xbf, 0x1e, 0xd7, 0x66, 0x51, 0xc1, 0x47, 0x56, 0xa0, 0x61, 0xd6,
         0x62, 0xf5, 0x80, 0xff, 0x4d, 0xe4, 0x3b, 0x49, 0xfa, 0x82, 0xd8, 0x0a, 0x4b, 0x80, 0xf8,

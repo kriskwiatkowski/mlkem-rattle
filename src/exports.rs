@@ -19,11 +19,12 @@
 // GUIDE's "What is missing"), so this repeats itself 15 times rather
 // than generating the 15 functions from one template.
 //
-// This is export direction (Rattle code called from Rust), the mirror
-// of sha3_ffi.rt's import direction (Rattle calling into Rust) — see
-// the FFI README's "A library" section. No FFI boundary is crossed
-// *inside* these wrappers' own logic: they just call this crate's
-// ml_kem_* with the right `MLKEMParameters` and a local `Workspace`.
+// This is export direction (Rattle code called from Rust) — see the FFI
+// README's "A library" section. (There used to be an import-direction
+// FFI boundary too, for SHA-3/SHAKE via sha3_ffi.rt; that's gone now —
+// see keccak.rs's header comment.) No FFI boundary is crossed *inside*
+// these wrappers' own logic: they just call this crate's ml_kem_* with
+// the right `MLKEMParameters` and a local `Workspace`.
 
 use crate::mlkem::{
     check_dk, check_ek, ml_kem_decaps, ml_kem_encaps, ml_kem_keygen, MLKEMParameters, Workspace,

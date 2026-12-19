@@ -4,25 +4,34 @@ A port of [`mlkem-ref`](https://github.com/kriskwiatkowski/mlkem-ref)'s ML-KEM
 (FIPS 203) implementation to [Rattle](https://github.com/anthropics/rattle),
 Anthropic's research-preview formally-verified systems language. This is a
 feasibility exploration, not a production library. The design history —
-why SHA-3/SHAKE is an FFI boundary rather than hand-ported, why most of the
-code is Rattle's "dialect" mode rather than fully proved, and how KAT
-validation is wired up via FFI exports — lived in session notes during
-development; none of that is part of this repo, so the summary below is
-self-contained.
+why most of the code is Rattle's "dialect" mode rather than fully proved,
+and how KAT validation is wired up via FFI exports — lived in session
+notes during development; none of that is part of this repo, so the
+summary below is self-contained.
 
 Covers keygen/encaps/decaps and both key checks, for all three parameter
 sets (ML-KEM-512/768/1024), and passes all 240 official ACVP KAT vectors
-(see "Validate against ACVP KAT vectors" below).
+(see "Validate against ACVP KAT vectors" below). Everything, including
+Keccak-f[1600]/FIPS-202 (SHA3-256/512, SHAKE-128/256), is hand-ported
+Rattle code — no FFI boundary to a foreign hash implementation. (An
+earlier version of this port called out to RustCrypto's `sha3` crate via
+`extern "Rust"` instead; `src/keccak.rs`'s header comment and
+`rattle-mlkem-port-notes.md` record that history, for anyone curious why
+a FFI shim briefly existed and was then replaced.)
 
 ## Layout
 
-- `src/lib.rs`, `src/mlkem.rs` — the port itself (arithmetic, NTT, PKE, the
-  KEM wrappers), mostly Rattle's "Rust dialect" (`.rs` files).
-- `src/sha3_ffi.rt` — the FFI boundary to SHA-3/SHAKE, and
-  `sample_uniform` (genuine proved plain-Rattle code).
+- `src/lib.rs`, `src/mlkem.rs` — the ML-KEM port itself (arithmetic, NTT,
+  PKE, the KEM wrappers), as Rattle's "Rust dialect" (`.rs` files).
+- `src/keccak.rs` — Keccak-f[1600]/FIPS-202 (SHA3-256/512, SHAKE-128/256),
+  ported from the EPCC hash crate's 64-bit backend. Also dialect.
+- `src/mlkem_hashing.rs` — thin wrappers matching mlkem-ref's own
+  `hash`/`kdf`/`prf`/`expand`/`sample_uniform` naming, over `keccak.rs`.
+  The name is a holdover from when this module was an FFI boundary (see
+  above); it is kept to avoid churning every call site, even though
+  nothing here is FFI anymore.
 - `src/exports.rs` — `extern "C"` exports of the KEM functions, for the
   ACVP wrapper and benchmark binaries below to call.
-- `sha3_shim/` — the plain-Rust crate SHA-3/SHAKE is FFI'd to.
 - `wrapper/` — plain Rust (not Rattle) binaries that link the exports:
   the ACVP `katwalk` wrapper (`src/main.rs`) and a timing benchmark
   (`src/bin/bench.rs`).
@@ -51,9 +60,9 @@ sets (ML-KEM-512/768/1024), and passes all 240 official ACVP KAT vectors
 bazel build //...
 ```
 
-Builds the Rattle library (`:mlkem_arith`), the SHA-3 shim, the C-ABI
-export archive (`:mlkem_exports`), and the two plain-Rust binaries that
-link it (the ACVP wrapper and the benchmark, under `//wrapper`).
+Builds the Rattle library (`:mlkem_arith`), its C-ABI export archive
+(`:mlkem_exports`), and the two plain-Rust binaries that link it (the
+ACVP wrapper and the benchmark, under `//wrapper`).
 
 Note: `//wrapper:mlkem_wrapper_rattle_image` and
 `//wrapper:mlkem_bench_image` are intermediate "image" targets (tagged
@@ -67,13 +76,15 @@ if run directly. Always build/run the *joined* targets,
 ### Unit and round-trip tests (fast, self-contained)
 
 ```sh
-bazel test //:mlkem_arith_test //sha3_shim:sha3_shim_test --test_output=all
+bazel test //:mlkem_arith_test --test_output=all
 ```
 
-Arithmetic properties, the SHA-3 FFI boundary (checked against a known
-NIST vector), and one keygen → encaps → decaps round-trip test per
-parameter set (including implicit-rejection behaviour on a corrupted
-ciphertext).
+Arithmetic properties; `src/keccak.rs`'s own known-answer tests for
+SHA3-256/512 and SHAKE-128/256 (including multi-block absorb/squeeze and
+streaming-vs-one-shot consistency, checked against Python's stdlib
+`hashlib`, independent of the crate this was ported from); and one
+keygen → encaps → decaps round-trip test per parameter set (including
+implicit-rejection behaviour on a corrupted ciphertext).
 
 ### Validate against ACVP KAT vectors
 
@@ -122,13 +133,17 @@ goes through the FFI export boundary and allocates a fresh `Workspace`
 amortizing one allocation across many calls the way `mlkem-ref`'s bench
 does). Treat the numbers as indicative, not a rigorous measurement.
 
-Last recorded results (500 iterations, this machine):
+Last recorded results (500 iterations, this machine, with the hand-ported
+`src/keccak.rs` — noticeably faster than an earlier FFI-to-RustCrypto
+version of this port, most likely because that version's streaming XOF
+went through a `Box<dyn XofReader>` trait object and an FFI call on every
+3-byte squeeze during sampling, where this one doesn't):
 
 | Operation | ML-KEM-512 | ML-KEM-768 | ML-KEM-1024 |
 |---|---|---|---|
-| keygen | 606 µs/op (1650 ops/s) | 1.02 ms/op (981 ops/s) | 1.63 ms/op (615 ops/s) |
-| encaps | 606 µs/op (1649 ops/s) | 1.06 ms/op (943 ops/s) | 1.74 ms/op (576 ops/s) |
-| decaps | 673 µs/op (1486 ops/s) | 1.18 ms/op (851 ops/s) | 1.89 ms/op (530 ops/s) |
+| keygen | 184 µs/op (5449 ops/s) | 288 µs/op (3471 ops/s) | 465 µs/op (2152 ops/s) |
+| encaps | 190 µs/op (5262 ops/s) | 310 µs/op (3226 ops/s) | 548 µs/op (1826 ops/s) |
+| decaps | 281 µs/op (3558 ops/s) | 463 µs/op (2158 ops/s) | 731 µs/op (1368 ops/s) |
 
 Re-run the benchmark and update this table whenever a change to the port
 could plausibly affect performance — these numbers are not generated by
