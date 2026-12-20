@@ -65,11 +65,16 @@ jobs:
         # practice as `curl: (23) ... failed writing received data`, not a
         # disk-space issue -- this is a ~10-20 MiB binary fetched early in
         # the job) shouldn't fail the whole multi-hour job outright.
+        # Writes into RUNNER_TEMP/bin (always writable by the job user)
+        # rather than /usr/local/bin, which some runner images don't grant
+        # write access to without sudo.
         run: |
+          mkdir -p "${RUNNER_TEMP}/bin"
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
-            -o /usr/local/bin/bazel \
+            -o "${RUNNER_TEMP}/bin/bazel" \
             "https://github.com/bazelbuild/bazelisk/releases/download/${BAZELISK_VERSION}/bazelisk-linux-amd64"
-          chmod +x /usr/local/bin/bazel
+          chmod +x "${RUNNER_TEMP}/bin/bazel"
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
 
       - name: Cache the bootstrapped Rattle compiler
         id: rattle-cache
