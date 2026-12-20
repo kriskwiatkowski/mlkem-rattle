@@ -19,15 +19,34 @@ earlier version of this port called out to RustCrypto's `sha3` crate via
 `rattle-mlkem-port-notes.md` record that history, for anyone curious why
 a FFI shim briefly existed and was then replaced.)
 
-**Proof status**: `src/keccak.rt` and `src/mlkem_hashing.rt` are plain
-Rattle, discharged by real AnTT proofs — no overflow, no out-of-bounds
-access, no silent-truncation risk, and termination, for every function
-there. `src/mlkem.rs` (NTT, PKE, the KEM wrappers) is still dialect. This
-is *safety-and-termination* proof, not full functional correctness
-against the FIPS 203/204 math spec — proving the code computes the
-mathematically specified ML-KEM, not just that it can't crash, would need
-writing AnTT models of SHA3/NTT/ML-KEM from scratch and is a separate,
-larger undertaking not attempted here.
+**Proof status**: `src/keccak.rt`, `src/mlkem_hashing.rt`, and
+`src/arith.rt` (polynomial/NTT arithmetic, `compress`/`decompress`,
+`encode`/`decode`, `mat_vec`/`dot`/`padd`/`psub`, ...) are plain Rattle,
+discharged by real AnTT proofs — no overflow, no out-of-bounds access, no
+silent-truncation risk, and termination, for every function there.
+Beyond that baseline, every function in `arith.rt` that feeds `pke_gen`/
+`pke_enc`/`pke_dec` also carries a real **array-content** `ensures`: not
+just "this doesn't crash" but "every output coefficient is in `[0, Q)`"
+(or the appropriate `[0, 2^d)` range for `decode`/`decompress`), proved
+per-element, not assumed.
+
+`src/mlkem.rt` (PKE, the KEM wrappers) is still dialect — see its own
+header comment for why — but it is not just "dialect and unexamined":
+`pke_gen`, `pke_enc`, and `pke_dec` each carry a full loop-invariant proof
+(in `proofs/Invariants.antt`/`proofs/Lib.antt`) threading `arith.rt`'s
+array-content `ensures` through every loop and scratch-buffer write in
+all three functions, so each of their internal `requires` obligations
+(e.g. "the matrix/vector `ntt`/`mat_vec`/`dot` calls are being fed values
+already known to be in range") is a genuine discharged proof, not a
+dialect-mode assumption. `bazel build //:mlkem_arith` is 0 errors with
+every one of those obligations closed.
+
+This is *safety-and-termination* proof (plus the array-content range
+facts above), not full functional correctness against the FIPS 203/204
+math spec — proving the code computes the mathematically specified
+ML-KEM, not just that it can't crash and that its intermediate values
+stay in range, would need writing AnTT models of SHA3/NTT/ML-KEM from
+scratch and is a separate, larger undertaking not attempted here.
 
 **`sample_uniform` cannot be proved, and is not attempted.** Its
 rejection-sampling loop (`while count < 256 { ... }`, retrying on
@@ -37,17 +56,34 @@ total-correctness proof has no way to state that, let alone discharge
 it. This is not a gap specific to this port: no mainstream verified-crypto
 project (HACL*/F* included) proves termination of ML-KEM's rejection
 sampling either, for the same structural reason. It is kept in its own
-dialect file, `src/sample_uniform.rs`, precisely so this one, deliberate
+dialect file, `src/sample_uniform.rt`, precisely so this one, deliberate
 exception is visible and doesn't need to be threaded through the rest of
 the proof effort. The one other dialect exception, `keccak.rt`'s
 streaming-vs-one-shot test (`src/keccak_streaming_test.rs`), is unrelated
 and unproved only for a build-tooling reason explained in its own header
 comment, not a termination problem.
 
+**Two small, deliberate deviations from a literal `mlkem-ref` port**,
+both confirmed bit-identical and both driven by the same Rattle
+limitation (its `grind`/`omega` tactics can't resolve the sign of a
+bitwise-OR on signed operands): `sample_uniform`'s 12-bit candidate
+assembly and `decode`'s bit-accumulation loop both use `+=`/arithmetic
+reconstruction in place of the original `|=`, in cases where the bit
+ranges involved provably don't overlap. See each file's own comment at
+the point of the rewrite.
+
 ## Layout
 
-- `src/lib.rs`, `src/mlkem.rs` — the ML-KEM port itself (arithmetic, NTT,
-  PKE, the KEM wrappers), as Rattle's "Rust dialect" (`.rs` files).
+- `src/lib.rs` — crate root and `mod` wiring; plain Rust dialect, no
+  contracts of its own.
+- `src/mlkem.rt` — the PKE/KEM layer (Algorithms 13-21,
+  `check_ek`/`check_dk`), as Rattle's "Rust dialect" (`#![dialect(Rust)]`,
+  a `.rt` file only so it can carry `requires`/`ensures`; see its own
+  header comment).
+- `src/arith.rt` — polynomial/NTT arithmetic, `compress`/`decompress`,
+  `encode`/`decode`, `mat_vec`/`dot`/`padd`/`psub`, and friends. Plain
+  Rattle, proved, including array-content `ensures` (see "Proof status"
+  above).
 - `src/keccak.rt` — Keccak-f[1600]/FIPS-202 (SHA3-256/512, SHAKE-128/256),
   ported from the EPCC hash crate's 64-bit backend. Plain Rattle, proved
   (see "Proof status" above).
@@ -56,12 +92,17 @@ comment, not a termination problem.
   and proved. The name is a holdover from when this module was an FFI
   boundary (see above); it is kept to avoid churning every call site,
   even though nothing here is FFI anymore.
-- `src/sample_uniform.rs` — `sample_uniform`'s rejection-sampling loop,
+- `src/sample_uniform.rt` — `sample_uniform`'s rejection-sampling loop,
   split out so it can stay dialect (see its header comment for why).
 - `src/keccak_streaming_test.rs` — one test split out of `keccak.rt` for
   the same reason (see its header comment).
 - `src/exports.rs` — `extern "C"` exports of the KEM functions, for the
   ACVP wrapper and benchmark binaries below to call.
+- `proofs/Invariants.antt` — the hand-written loop invariants for every
+  loop in `arith.rt` and `mlkem.rt` (`pke_gen`/`pke_enc`/`pke_dec`) that
+  needs one beyond the dialect's own checked-arithmetic guarantees.
+- `proofs/Lib.antt` — the hand proofs discharging each loop's
+  preserved/init/returns goal against the invariants declared above.
 - `wrapper/` — plain Rust (not Rattle) binaries that link the exports:
   the ACVP `katwalk` wrapper (`src/main.rs`) and a timing benchmark
   (`src/bin/bench.rs`).
