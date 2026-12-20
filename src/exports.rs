@@ -22,7 +22,7 @@
 // This is export direction (Rattle code called from Rust) — see the FFI
 // README's "A library" section. (There used to be an import-direction
 // FFI boundary too, for SHA-3/SHAKE via sha3_ffi.rt; that's gone now —
-// see keccak.rs's header comment.) No FFI boundary is crossed *inside*
+// see keccak.rt's header comment.) No FFI boundary is crossed *inside*
 // these wrappers' own logic: they just call this crate's ml_kem_* with
 // the right `MLKEMParameters` and a local `Workspace`.
 

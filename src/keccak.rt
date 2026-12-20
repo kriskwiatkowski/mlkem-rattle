@@ -9,13 +9,13 @@
 // 32-bit one, since Rattle only targets x86-64).
 //
 // This replaces what used to be sha3_ffi.rt's `extern "Rust"` calls into
-// sha3_shim (RustCrypto's `sha3` crate) with a genuine Rattle (dialect)
-// port: the hash/XOF computation itself is now hand-written Rattle code,
-// not an FFI-trusted axiom. `mlkem_hashing.rs` (the renamed sha3_ffi.rs —
-// see its own header) calls into this module's
-// `hash`/`kdf`/`prf_xof`/`expand`/`sample_uniform`-shaped functions
-// instead of the FFI shim; its callers (src/mlkem.rs, src/lib.rs) are
-// unchanged.
+// sha3_shim (RustCrypto's `sha3` crate): the hash/XOF computation itself
+// is hand-written Rattle code, not an FFI-trusted axiom.
+// `mlkem_hashing.rt` (the renamed sha3_ffi.rt — see its own header)
+// calls into this module's `hash`/`kdf`/`prf_xof`/`expand`-shaped
+// functions; `sample_uniform` (split out into its own dialect file,
+// src/sample_uniform.rs) calls `shake128_xof_new`/`shake128_xof_squeeze`
+// here directly.
 //
 // Unlike the source crate (which only implements fixed-output SHA3, not
 // SHAKE), this port adds SHAKE-128/256 XOF support, needed for
@@ -26,6 +26,11 @@
 // reads 3 bytes at a time from a live XOF) into one method, since both
 // are "keep copying buffered output bytes, permuting for a fresh block
 // whenever the buffer runs out."
+//
+// This file is plain Rattle (`.rt`), proved safe (no overflow, no
+// out-of-bounds access, termination) -- not dialect. See the README's
+// "Proof status" section and rattle-mlkem-port-notes.md for what that
+// does and doesn't cover.
 
 const ROUNDS: usize = 24;
 
@@ -134,7 +139,9 @@ fn permute(state: &mut [u64; 25]) {
     }
 }
 
-fn absorb_block(state: &mut [u64; 25], block: &[u8]) {
+fn absorb_block(state: &mut [u64; 25], block: &[u8])
+    requires { length block.now ≤ 200 }
+{
     let mut i = 0;
     while i < block.len() / 8 {
         let lane = (block[8 * i] as u64)
@@ -150,18 +157,24 @@ fn absorb_block(state: &mut [u64; 25], block: &[u8]) {
     }
 }
 
-fn squeeze_block(state: &[u64; 25], out: &mut [u8]) {
+fn squeeze_block(state: &[u64; 25], out: &mut [u8])
+    requires { length out.old ≤ 200 }
+{
     let mut i = 0;
     while i < out.len() / 8 {
         let lane = state[i];
-        out[8 * i] = lane as u8;
-        out[8 * i + 1] = (lane >> 8) as u8;
-        out[8 * i + 2] = (lane >> 16) as u8;
-        out[8 * i + 3] = (lane >> 24) as u8;
-        out[8 * i + 4] = (lane >> 32) as u8;
-        out[8 * i + 5] = (lane >> 40) as u8;
-        out[8 * i + 6] = (lane >> 48) as u8;
-        out[8 * i + 7] = (lane >> 56) as u8;
+        // `% 256` makes the truncating cast provably in-range (plain
+        // Rattle's `as` needs the value to fit, unlike the dialect's
+        // silent truncation); masking off everything above bit 7 is
+        // exactly what taking the low byte means anyway.
+        out[8 * i] = (lane % 256) as u8;
+        out[8 * i + 1] = ((lane >> 8) % 256) as u8;
+        out[8 * i + 2] = ((lane >> 16) % 256) as u8;
+        out[8 * i + 3] = ((lane >> 24) % 256) as u8;
+        out[8 * i + 4] = ((lane >> 32) % 256) as u8;
+        out[8 * i + 5] = ((lane >> 40) % 256) as u8;
+        out[8 * i + 6] = ((lane >> 48) % 256) as u8;
+        out[8 * i + 7] = ((lane >> 56) % 256) as u8;
         i += 1;
     }
 }
@@ -175,6 +188,9 @@ fn squeeze_block(state: &[u64; 25], out: &mut [u8]) {
 // (3 bytes at a time, across many calls) — both are just "copy from the
 // current squeezed block, refilling (permute + squeeze_block) whenever
 // it runs out."
+// Plain data, no pointers or other linear fields -- safe to drop
+// implicitly rather than forcing every caller to consume it by hand.
+#[derive(Drop)]
 pub struct Keccak {
     state: [u64; 25],
     rate: usize,
@@ -185,7 +201,10 @@ pub struct Keccak {
 }
 
 impl Keccak {
-    fn absorb_and_pad(rate: usize, domain: u8, input: &[u8]) -> Self {
+    fn absorb_and_pad(rate: usize, domain: u8, input: &[u8]) -> Self
+        requires { (1 ≤ rate) × (rate ≤ 168) }
+        ensures { (result.block_pos ≤ result.rate) × (result.rate ≤ 168) }
+    {
         let mut state = [0u64; 25];
         let mut data = input;
         while data.len() >= rate {
@@ -218,7 +237,10 @@ impl Keccak {
 
     // Copies `out.len()` more squeezed bytes, permuting for a fresh
     // block as many times as needed.
-    pub fn squeeze(&mut self, out: &mut [u8]) {
+    pub fn squeeze(&mut self, out: &mut [u8])
+        requires { (self.old.block_pos ≤ self.old.rate) × (self.old.rate ≤ 168) }
+        ensures { (self.new.block_pos ≤ self.new.rate) × (self.new.rate ≤ 168) }
+    {
         let mut filled = 0;
         while filled < out.len() {
             if self.block_pos == self.rate {
@@ -259,11 +281,16 @@ pub fn shake256_xof(input: &[u8], out: &mut [u8]) {
 }
 
 // A live SHAKE-128 squeeze, for sample_uniform's rejection-sampling loop.
-pub fn shake128_xof_new(input: &[u8]) -> Keccak {
+pub fn shake128_xof_new(input: &[u8]) -> Keccak
+    ensures { (result.block_pos ≤ result.rate) × (result.rate ≤ 168) }
+{
     Keccak::absorb_and_pad(168, SHAKE_DOMAIN, input)
 }
 
-pub fn shake128_xof_squeeze(state: &mut Keccak, out: &mut [u8]) {
+pub fn shake128_xof_squeeze(state: &mut Keccak, out: &mut [u8])
+    requires { (state.old.block_pos ≤ state.old.rate) × (state.old.rate ≤ 168) }
+    ensures { (state.new.block_pos ≤ state.new.rate) × (state.new.rate ≤ 168) }
+{
     state.squeeze(out);
 }
 
@@ -276,7 +303,7 @@ pub fn shake128_xof_squeeze(state: &mut Keccak, out: &mut [u8]) {
 // cross a block boundary, so a boundary/refill bug wouldn't hide behind
 // a single-block-only test.
 
-fn long_input() -> [u8; 200] {
+pub(crate) fn long_input() -> [u8; 200] {
     let mut msg = [0u8; 200];
     let mut i = 0;
     while i < 200 {
@@ -400,26 +427,11 @@ fn shake256_of_multiblock_input_crosses_rate_boundary_correctly() {
     assert_eq!(&out[290..300], &expected_tail[..]);
 }
 
-// sample_uniform squeezes 3 bytes at a time from a live XOF; this checks
-// that doing so gives exactly the same bytes as one big one-shot
-// squeeze of the same total length — i.e. that `Keccak::squeeze`'s
-// internal buffering/refill is consistent across call-size boundaries,
-// not just correct for a single call.
-#[test]
-fn shake128_streaming_squeeze_matches_one_shot_squeeze() {
-    let msg = long_input();
-
-    let mut one_shot = [0u8; 300];
-    shake128_xof(&msg[..], &mut one_shot);
-
-    let mut streamed = [0u8; 300];
-    let mut state = shake128_xof_new(&msg[..]);
-    let mut pos = 0;
-    while pos < 300 {
-        let take = 3.min(300 - pos);
-        shake128_xof_squeeze(&mut state, &mut streamed[pos..pos + take]);
-        pos += take;
-    }
-
-    assert_eq!(one_shot, streamed);
-}
+// `shake128_streaming_squeeze_matches_one_shot_squeeze` used to live
+// here too, but its loop re-enters `squeeze`'s `requires` on every
+// iteration over a plain local `Keccak` -- getting Rattle to see that
+// as a provable "given" (not a "needs"-style hand proof, which is what
+// a .rt file in proofs/ expects for a test it can't discharge on its
+// own) needs a separate given-namespace this crate's single shared
+// Invariants.antt can't address per-variant. It's moved to
+// keccak_streaming_test.rs (dialect) instead -- see that file's header.

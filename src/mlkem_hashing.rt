@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileContributor: Kris Kwiatkowski
+//
+// Thin wrappers matching mlkem-ref's own `hash`/`kdf`/`prf`/`expand`
+// naming (src/lib.rs), now backed by this crate's own Keccak port
+// (../keccak.rt) instead of an `extern "Rust"` FFI call into
+// sha3_shim/RustCrypto.
+//
+// This is plain Rattle (`.rt`), proved safe (no overflow, no
+// out-of-bounds access, termination) rather than relying on dialect
+// panics. It still calls into keccak.rt, which is proved plain Rattle now
+// 
+// follow-on work. `sample_uniform` is NOT here — its rejection-sampling
+// loop has no bound a classical termination proof can state (it's
+// cryptographically certain to terminate, not provably total), so it
+// stays dialect in its own file, ../sample_uniform.rs.
+
+use crate::keccak;
+
+// Matches mlkem-ref's own `hash` (src/lib.rs:676): SHA3-256 over `s`.
+pub fn hash(s: &[u8], out: &mut [u8; 32]) {
+    keccak::sha3_256(s, &mut out[..]);
+}
+
+// Matches mlkem-ref's `kdf` (src/lib.rs:685): SHAKE-256 over `s`,
+// squeezed into `out`.
+pub fn kdf(s: &[u8], out: &mut [u8; 32]) {
+    keccak::shake256_xof(s, &mut out[..]);
+}
+
+// Matches mlkem-ref's `prf` (src/lib.rs:666): SHAKE-256 over `s ++ [b]`,
+// squeezed into `out`.
+pub fn prf_xof(input: &[u8], out: &mut [u8]) {
+    keccak::shake256_xof(input, out);
+}
+
+// Matches mlkem-ref's `expand` (src/lib.rs:694): a single SHA3-512 digest
+// of `s`, split into two 32-byte halves.
+pub fn expand(s: &[u8], out1: &mut [u8; 32], out2: &mut [u8; 32]) {
+    let mut digest = [0u8; 64];
+    keccak::sha3_512(s, &mut digest);
+    let mut i = 0;
+    while i < 32 {
+        out1[i] = digest[i];
+        out2[i] = digest[32 + i];
+        i += 1;
+    }
+}

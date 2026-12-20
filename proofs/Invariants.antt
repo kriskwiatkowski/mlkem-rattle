@@ -1,0 +1,401 @@
+-- SPDX-License-Identifier: MIT
+-- SPDX-FileContributor: Kris Kwiatkowski
+--
+-- Loop invariants for keccak.rt's plain-Rattle functions. All of these
+-- are safety-only (array bounds, no overflow, termination) -- see
+-- keccak.rt's header and rattle-mlkem-port-notes.md for why this crate
+-- doesn't attempt full functional-correctness proofs against FIPS-202.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.mlkem_arith.crate.given use
+  keccak-absorb_block-given,
+  keccak-squeeze_block-given,
+  keccak-impl-Keccak-absorb_and_pad-given,
+  keccak-impl-Keccak-squeeze-given,
+  sample_uniform-sample_uniform-given,
+  arith-pow_mod-given,
+  arith-bitrev-given,
+  arith-to_bytes-given,
+  arith-to_bits-given,
+  arith-encode-given,
+  arith-decode-given,
+  arith-sample_noise-given,
+  arith-padd-given,
+  arith-psub-given,
+  arith-ntt-given,
+  arith-inv_ntt-given,
+  arith-check_compress_decompress_range-given,
+  mlkem-pke_gen-given,
+  mlkem-pke_enc-given,
+  mlkem-pke_dec-given,
+  arith-mat_vec-given,
+  arith-dot-given
+from RattleGenerated.Prelude use ◌≤◌, ◌<◌, ◌*◌, ◌+◌, ◌≡◌, ⊤, ℤ, Some, List
+from native.List use length, get_elem?
+from RattleIntegers.Integer use pos, ◌≤ℤ◌, ◌<ℤ◌
+from Prim.Native.Nat use ◌%◌, ◌^◌, ℕ
+
+-- `block` is at most `rate` (<= 168) bytes, so the lane index never
+-- exceeds 25.
+abbrev pub keccak-absorb_block {𝓁} : keccak-absorb_block-given {𝓁, _}
+keccak-absorb_block = record { loop-i = λ now. now.i ≤ 25; }
+
+-- Same reasoning, for the squeeze side.
+abbrev pub keccak-squeeze_block {𝓁} : keccak-squeeze_block-given {𝓁, _}
+keccak-squeeze_block = record { loop-i = λ now. now.i ≤ 25; }
+
+-- `data` never exceeds `rate` bytes once the chunking loop (loop-data)
+-- has handed off every full-rate block; the padding loop (loop-i) never
+-- writes past what `data`'s own length bounds.
+abbrev pub keccak-impl-Keccak-absorb_and_pad {𝓁} : keccak-impl-Keccak-absorb_and_pad-given {𝓁, _}
+keccak-impl-Keccak-absorb_and_pad = record {
+  loop-data = λ now. ⊤;
+  loop-i = λ now. now.i ≤ length now.data.now;
+}
+
+-- `block_pos` never exceeds `rate` (it is reset to 0 right after a
+-- refill, and only ever grows by `take`, which is capped at
+-- `rate - block_pos`), and `rate` itself never exceeds 168 (MAX_RATE,
+-- `block`'s actual length) once constructed by `absorb_and_pad`, whose
+-- own `ensures` carries that bound in.
+abbrev pub keccak-impl-Keccak-squeeze {𝓁} : keccak-impl-Keccak-squeeze-given {𝓁, _}
+keccak-impl-Keccak-squeeze = record {
+  loop-filled = λ now. (now.self.old.block_pos ≤ now.self.old.rate) × (now.self.old.rate ≤ 168);
+}
+
+-- Same two facts, for the two call sites that hold a live `Keccak` as a
+-- plain local (not a `&mut` receiver) across repeated `squeeze` calls:
+-- the streaming-vs-one-shot test, and `sample_uniform`'s rejection loop
+-- (in ../src/sample_uniform.rs, a dialect file whose own loop still
+-- needs this to call into keccak.rt's contracted `squeeze`).
+abbrev pub sample_uniform-sample_uniform {𝓁} : sample_uniform-sample_uniform-given {𝓁, _}
+sample_uniform-sample_uniform = record {
+  loop-p = λ now. ⊤;
+  loop-count = λ now.
+    (now.state.block_pos ≤ now.state.rate) × (now.state.rate ≤ 168) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → idx < now.count → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+}
+
+-- `base` and `result` are always reduced mod `modu` (both start that
+-- way, and every write to either is itself `% modu`), so both stay
+-- below the `requires`-given bound on `modu` throughout -- needed so
+-- `base*base` and `result*base` can't overflow u64.
+abbrev pub arith-pow_mod {𝓁} : arith-pow_mod-given {𝓁, _}
+arith-pow_mod = record {
+  loop-exp = λ now. (now.base < now.modu) × (now.result < now.modu);
+}
+
+-- `i` only ever counts 0..6 inclusive, so both `1 << i` and `1 << (6-i)`
+-- are always in-range shifts, and since `6-i` ranges 0..6, `result` only
+-- ever has bits 0..6 set -- i.e. is always < 2^7 = 128.
+abbrev pub arith-bitrev {𝓁} : arith-bitrev-given {𝓁, _}
+arith-bitrev = record { loop-i = λ now. (pos 0 ≤ℤ now.i) × (now.result < 128); }
+
+-- The loop only runs while `i*8 < bits.len()`, and `bits.len() <= 4096`
+-- (the `requires`), so `i` itself never climbs past 512 -- nowhere near
+-- overflowing a usize once multiplied back out by 8.
+abbrev pub arith-to_bytes {𝓁} : arith-to_bytes-given {𝓁, _}
+arith-to_bytes = record {
+  loop-i = λ now. now.i ≤ 512;
+  loop-j = λ now. ⊤;
+}
+
+-- `j` (the bit-within-byte shift amount) only ever counts 0..7.
+abbrev pub arith-to_bits {𝓁} : arith-to_bits-given {𝓁, _}
+arith-to_bits = record {
+  loop-bi = λ now. ⊤;
+  loop-j = λ now. pos 0 ≤ℤ now.j;
+}
+
+-- `bit_idx` tracks exactly `i*d` bits written so far (`d` bits per
+-- outer iteration, via the inner `loop-k`), and since `i < 256` and
+-- `d <= 12` (the `requires`), `i*d + k` never reaches `bits`'s own
+-- fixed length of 256*12 = 3072.
+abbrev pub arith-encode {𝓁} : arith-encode-given {𝓁, _}
+arith-encode = record {
+  loop-i = λ now. (now.bit_idx ≡ now.i * now.d) × (now.i ≤ 256) × ((now.i * now.d) ≤ 3072);
+  loop-k = λ now. (now.bit_idx ≡ (now.i * now.d) + now.k) × (now.i ≤ 255) × (now.k ≤ now.d) × (((now.i * now.d) + now.k) ≤ 3072);
+}
+
+-- Same shape as `encode`'s, for the read side: `i*d + j` never reaches
+-- `bits`'s fixed length of 3072, and `j` (a shift amount, < d <= 12)
+-- never approaches a word's width.
+abbrev pub arith-decode {𝓁} : arith-decode-given {𝓁, _}
+arith-decode = record {
+  loop-i = λ now.
+    (now.i ≤ 256) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.f.old idx ≡ Some v → idx < now.i →
+      (pos 0 ≤ℤ v) × (v <ℤ pos 4096) × (now.d ≡ 12 → v <ℤ pos 3329));
+  loop-j = λ now.
+    (now.j ≤ now.d) × (pos 0 ≤ℤ now.val) × (now.val <ℤ pos (2 ^ now.j));
+}
+
+-- `i < 256` and `eta <= 4` (the `requires`) keep `2*i*eta + eta + j`
+-- (the furthest `bits` index touched) well under `bits`'s fixed length
+-- of 3072, and keep `x`/`y` (each at most `eta`, since they only ever
+-- count up to `eta` set bits) nowhere near overflowing i32.
+abbrev pub arith-sample_noise {𝓁} : arith-sample_noise-given {𝓁, _}
+arith-sample_noise = record {
+  loop-i = λ now.
+    (now.i ≤ 256) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → idx < now.i → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-j = λ now. (pos 0 ≤ℤ now.x) × (now.x ≤ℤ pos now.j) × (pos 0 ≤ℤ now.y) × (now.y ≤ℤ pos now.j) × (now.j ≤ now.eta) × (now.eta ≤ 4);
+}
+
+-- `length` only ever takes the values 128, 64, ..., 2 (it starts at 128
+-- and halves each outer pass), so it always divides 128 -- which is
+-- also exactly why `k` (a running count of `zeta` calls, cumulative
+-- across every level) always equals `128/length + start/(2*length)`
+-- (one extra, for loop-j, since `k` is incremented right before the
+-- inner loop runs): stated here without division, as
+-- `k*(2*length) = 256 + start` (`+ 2*length` once more for loop-j), so
+-- it's provable by simple induction over the increments to `k`/`start`.
+-- That equation is also exactly what shows `start + length <= 256`:
+-- the array bound every `out[j]`/`out[j+length]` access needs.
+abbrev pub arith-ntt {𝓁} : arith-ntt-given {𝓁, _}
+arith-ntt = record {
+  -- The initial element-by-element copy from `f`: each freshly-written
+  -- `out[copy_i]` is `f[copy_i]`, already known (by `requires`) to be
+  -- in [0,Q), so this invariant just carries that fact forward one
+  -- index at a time -- the same shape that already works for
+  -- `to_bytes`/`sample_noise` above, instead of trying to chain the
+  -- bound through a single `copy_from_slice` equality.
+  loop-copy_i = λ now.
+    (now.copy_i ≤ 256) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → idx < now.copy_i → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-length = λ now.
+    (1 ≤ now.length) × (now.length ≤ 128) × (now.p ≤ 7) × (now.length ≡ (2 ^ now.p)) ×
+    (now.k * (2 * now.length) ≡ 256) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-start = λ now.
+    (1 ≤ now.length) × (now.length ≤ 128) × (now.p ≤ 7) × (now.length ≡ (2 ^ now.p)) ×
+    (now.start ≤ 256) × (now.k * (2 * now.length) ≡ 256 + now.start) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-j = λ now.
+    (1 ≤ now.length) × (now.length ≤ 128) × (now.p ≤ 7) × (now.length ≡ (2 ^ now.p)) ×
+    (now.start ≤ 256) × (now.k * (2 * now.length) ≡ 256 + now.start + (2 * now.length)) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+}
+
+-- Mirror of `ntt`'s, for the inverse: `length` goes 2, 4, ..., 128 this
+-- time and `k` runs down from 127 instead of up from 1. Tracing the
+-- actual values through both loops gives `(k+1)*(2*length) + start =
+-- 512` as the invariant that's exactly preserved by every `k -= 1` /
+-- `start += 2*length` step (`k` playing "calls remaining", offset by
+-- one since it decrements *before* the inner loop runs); `+1` more on
+-- `k` for loop-j, to account for that decrement having already
+-- happened once more by the time it's checked there.
+abbrev pub arith-inv_ntt {𝓁} : arith-inv_ntt-given {𝓁, _}
+arith-inv_ntt = record {
+  loop-copy_i = λ now.
+    (now.copy_i ≤ 256) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → idx < now.copy_i → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-length = λ now.
+    (1 ≤ now.length) × (now.length ≤ 256) × (now.p ≤ 8) × (now.length ≡ (2 ^ now.p)) ×
+    (now.k + 1) * (2 * now.length) ≡ 512 ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-start = λ now.
+    (1 ≤ now.length) × (now.length ≤ 128) × (now.p ≤ 7) × (now.length ≡ (2 ^ now.p)) ×
+    (now.start ≤ 256) × (((now.k + 1) * (2 * now.length)) + now.start ≡ 512) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-j = λ now.
+    (1 ≤ now.length) × (now.length ≤ 128) × (now.p ≤ 7) × (now.length ≡ (2 ^ now.p)) ×
+    (now.start ≤ 256) × (((now.k + 2) * (2 * now.length)) + now.start ≡ 512) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  -- The final `out[i] *= 3303 mod Q` normalization pass -- no index
+  -- relationship needed beyond the fixed length of 256.
+  loop-i = λ now.
+    (now.i ≤ 256) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+}
+
+-- `d` is just the `requires`-bounded parameter, captured unchanged from
+-- the enclosing scope -- restated here since the invariant carries
+-- forward what each call to `compress`/`decompress` below still needs.
+abbrev pub arith-check_compress_decompress_range {𝓁} : arith-check_compress_decompress_range-given {𝓁, _}
+arith-check_compress_decompress_range = record {
+  loop-x = λ now. (1 ≤ now.d) × (now.d ≤ 12) × (pos 0 ≤ℤ now.x);
+}
+
+-- `loop-i`/`loop-j` sample matrix `sc.ntt_a` row by row (outer `i`),
+-- column by column within a row (inner `j`), via `sample_uniform`
+-- (which now carries a real range `ensures`, see sample_uniform.rt).
+-- `loop-i-2` samples `sc.s`/`sc.e` row by row via `sample_noise`.
+-- `loop-i-3` converts `sc.s`/`sc.e` to `sc.ntt_s`/`sc.ntt_e` via `ntt`;
+-- it doesn't touch `sc.s`/`sc.e` so just carries their (by-then-
+-- complete) range fact forward unchanged, alongside building up
+-- `sc.ntt_s`/`sc.ntt_e`'s own. `loop-i-4`/`loop-i-5` only read already-
+-- range-known rows to encode `ek`/`dk`, needing no invariant of their
+-- own.
+abbrev pub mlkem-pke_gen {𝓁} : mlkem-pke_gen-given {𝓁, _}
+mlkem-pke_gen = record {
+  loop-i = λ now.
+    (now.i ≤ 4) ×
+    ((r : ℕ) (c : ℕ) (row : List (List ℤ)) (col : List ℤ) →
+      get_elem? now.sc.old.ntt_a r ≡ Some row → get_elem? row c ≡ Some col → r < now.i → c < now.args.p.now.k →
+      (x : ℕ) (v : ℤ) → get_elem? col x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-j = λ now.
+    (now.j ≤ 4) ×
+    ((r : ℕ) (c : ℕ) (row : List (List ℤ)) (col : List ℤ) →
+      get_elem? now.sc.old.ntt_a r ≡ Some row → get_elem? row c ≡ Some col → r < now.i → c < now.args.p.now.k →
+      (x : ℕ) (v : ℤ) → get_elem? col x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) ×
+    ((c : ℕ) (irow : List (List ℤ)) (col : List ℤ) →
+      get_elem? now.sc.old.ntt_a now.i ≡ Some irow → get_elem? irow c ≡ Some col → c < now.j →
+      (x : ℕ) (v : ℤ) → get_elem? col x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-i-2 = λ now.
+    (now.i ≤ 4) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.s r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.e r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-i-3 = λ now.
+    (now.i ≤ 4) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.s r ≡ Some row → r < now.args.p.now.k →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.e r ≡ Some row → r < now.args.p.now.k →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.ntt_s r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.ntt_e r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-i-4 = λ now. ⊤;
+  loop-i-5 = λ now. ⊤;
+}
+
+-- `loop-i` decodes the public key's `t` into `sc.ntt_t`, row by row,
+-- via `decode(12, ...)` -- whose own `ensures` now gives the tight
+-- `< 3329` bound exactly in that case. `loop-i-2`/`loop-j` sample
+-- `sc.ntt_a` the same way `pke_gen`'s own matrix-sampling loops do.
+-- `loop-i-3` samples `sc.y`/`sc.e1` (only `sc.y`'s range matters later,
+-- for `ntt`; `sc.e1` feeds `padd`, which needs no range on its inputs).
+-- `loop-i-4` converts `sc.y` to `sc.ntt_y`, carrying `sc.y`'s complete
+-- range fact forward unchanged (same shape as `pke_gen`'s `loop-i-3`).
+-- `loop-i-5` computes `sc.u` via `padd`, whose own `ensures` is
+-- unconditional, so no fact needs threading INTO it, only the built-up
+-- per-row fact threaded OUT, for the compress loop (`loop-i-7`) later.
+abbrev pub mlkem-pke_enc {𝓁} : mlkem-pke_enc-given {𝓁, _}
+mlkem-pke_enc = record {
+  loop-i = λ now.
+    (now.i ≤ 4) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.ntt_t r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-i-2 = λ now.
+    (now.i ≤ 4) ×
+    ((r : ℕ) (c : ℕ) (row : List (List ℤ)) (col : List ℤ) →
+      get_elem? now.sc.old.ntt_a r ≡ Some row → get_elem? row c ≡ Some col → r < now.i → c < now.args.p.now.k →
+      (x : ℕ) (v : ℤ) → get_elem? col x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-j = λ now.
+    (now.j ≤ 4) ×
+    ((r : ℕ) (c : ℕ) (row : List (List ℤ)) (col : List ℤ) →
+      get_elem? now.sc.old.ntt_a r ≡ Some row → get_elem? row c ≡ Some col → r < now.i → c < now.args.p.now.k →
+      (x : ℕ) (v : ℤ) → get_elem? col x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) ×
+    ((c : ℕ) (irow : List (List ℤ)) (col : List ℤ) →
+      get_elem? now.sc.old.ntt_a now.i ≡ Some irow → get_elem? irow c ≡ Some col → c < now.j →
+      (x : ℕ) (v : ℤ) → get_elem? col x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-i-3 = λ now.
+    (now.i ≤ 4) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.y r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-i-4 = λ now.
+    (now.i ≤ 4) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.y r ≡ Some row → r < now.args.p.now.k →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.ntt_y r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-i-5 = λ now.
+    (now.i ≤ 4) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.u r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-i-6 = λ now.
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.u r ≡ Some row → r < now.args.p.now.k →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) ×
+    ((x : ℕ) (v : ℤ) → get_elem? now.sc.old.mu x ≡ Some v → now.i ≤ x →
+      (pos 0 ≤ℤ v) × (v <ℤ pos 4096));
+  loop-i-7 =
+    λ now. (r : ℕ) (row : List ℤ) → get_elem? now.sc.old.u r ≡ Some row → r < now.args.p.now.k →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329);
+  loop-j-2 = λ now. ⊤;
+  loop-i-8 = λ now. ⊤;
+}
+
+-- `loop-i`/`loop-j` decompress `sc.u` row by row (outer `i`), coeff by
+-- coeff within a row (inner `j`), via `decompress` (now with its own
+-- `ensures`) -- same progressive-matrix shape as `pke_gen`'s own
+-- matrix-sampling loops, just with a single-coefficient write instead
+-- of a whole-row `sample_uniform` call. `loop-i-3` decodes the secret
+-- key into `sc.ntt_s` via `decode(12, ...)`, same as `pke_enc`'s
+-- `loop-i`. `loop-i-4` converts `sc.u` to `sc.u_hat` via `ntt`,
+-- carrying `sc.u`'s now-complete range fact forward unchanged (same
+-- shape as `pke_gen`'s `loop-i-3`). `loop-i-2` (decompress `v`) and
+-- `loop-i-5` (compress `w`) need no invariant: neither value feeds a
+-- later `requires` through a loop -- `sc.v` only reaches `psub`
+-- (which needs no input range) and `sc.w`'s own range comes straight
+-- from `psub`'s `ensures` at its one call site.
+abbrev pub mlkem-pke_dec {𝓁} : mlkem-pke_dec-given {𝓁, _}
+mlkem-pke_dec = record {
+  loop-i = λ now.
+    (now.i ≤ 4) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.u r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-j = λ now.
+    (now.j ≤ 256) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.u r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) ×
+    ((c : ℕ) (irow : List ℤ) → get_elem? now.sc.old.u now.i ≡ Some irow → c < now.j →
+      (v : ℤ) → get_elem? irow c ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-i-2 = λ now. ⊤;
+  loop-i-3 = λ now.
+    (now.i ≤ 4) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.ntt_s r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-i-4 = λ now.
+    (now.i ≤ 4) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.u r ≡ Some row → r < now.args.p.now.k →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.sc.old.u_hat r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-i-5 = λ now. ⊤;
+}
+
+abbrev pub arith-padd {𝓁} : arith-padd-given {𝓁, _}
+arith-padd = record {
+  loop-i = λ now.
+    (now.i ≤ 256) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → idx < now.i →
+      (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+}
+
+abbrev pub arith-psub {𝓁} : arith-psub-given {𝓁, _}
+arith-psub = record {
+  loop-i = λ now.
+    (now.i ≤ 256) ×
+    ((idx : ℕ) (v : ℤ) → get_elem? now.out.old idx ≡ Some v → idx < now.i →
+      (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+}
+
+-- `k ≥ 1` (the `requires`) means the inner `j`-loop always runs at
+-- least once, so `sc.acc` is always `padd`'s output by the time
+-- `out[i] = sc.acc` reads it -- `loop-j`'s own invariant captures that
+-- as "once `j ≥ 1`, `sc.acc` is in range", and `loop-i`'s invariant
+-- carries the built-up `out` rows forward the usual progressive way.
+abbrev pub arith-mat_vec {𝓁} : arith-mat_vec-given {𝓁, _}
+arith-mat_vec = record {
+  loop-i = λ now.
+    (now.i ≤ 4) ×
+    ((r : ℕ) (row : List ℤ) → get_elem? now.out.old r ≡ Some row → r < now.i →
+      (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+  loop-j = λ now.
+    (now.j ≤ 4) ×
+    (1 ≤ now.j →
+      (x : ℕ) (v : ℤ) → get_elem? now.sc.old.acc x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+}
+
+abbrev pub arith-dot {𝓁} : arith-dot-given {𝓁, _}
+arith-dot = record {
+  loop-i = λ now.
+    (now.i ≤ 4) ×
+    (1 ≤ now.i →
+      (x : ℕ) (v : ℤ) → get_elem? now.sc.old.acc x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329));
+}

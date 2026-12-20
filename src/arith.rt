@@ -1,0 +1,606 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileContributor: Kris Kwiatkowski
+//
+// Feasibility port of a handful of self-contained, allocation-free
+// arithmetic primitives from mlkem-ref (src/lib.rs) to Rattle.
+//
+// This file is plain Rattle (`.rt`): every arithmetic operation and
+// array index here is backed by a real AnTT proof of safety (no
+// overflow, no out-of-bounds access) and termination -- not dialect's
+// checked-arithmetic panics. See the crate README's "Proof status"
+// section for what that does and doesn't cover (safety/termination
+// only, not full functional correctness against the FIPS 203 math
+// spec).
+
+use crate::N;
+use crate::MAX_K;
+use crate::Q;
+const ROOT: i32 = 17;
+
+ghost { from RattleIntegers.Integer use pos, ◌<ℤ◌, ◌≤ℤ◌ };
+ghost { from native.List use get_elem? };
+ghost { from RattleGenerated.Prelude use List };
+
+// `modulus` is always Q (3329) at every call site below; stated as a
+// contract rather than specialized, per this crate's parameter-set
+// convention (see root CLAUDE.md-equivalent in rattle-mlkem-port-notes.md).
+pub(crate) fn modq(x: i32, modulus: i32) -> i32
+    requires { (pos 0 <ℤ modulus) × (modulus ≤ℤ pos 1000000) }
+    ensures { (pos 0 ≤ℤ result) × (result <ℤ modulus) }
+{
+    let r = x % modulus;
+    if r < 0 { r + modulus } else { r }
+}
+
+pub(crate) fn modq64(x: i64, modulus: i32) -> i32
+    requires { (pos 0 <ℤ modulus) × (modulus ≤ℤ pos 1000000) }
+    ensures { (pos 0 ≤ℤ result) × (result <ℤ modulus) }
+{
+    let r = (x % (modulus as i64)) as i32;
+    if r < 0 { r + modulus } else { r }
+}
+
+fn pow_mod(mut base: u64, mut exp: u64, modu: u64) -> u64
+    requires { (modu > 1) × (modu ≤ 100000) }
+    ensures { result < modu }
+{
+    base %= modu;
+    let mut result: u64 = 1;
+
+    while exp > 0 {
+        if (exp & 1) == 1 {
+            result = (result * base) % modu;
+        }
+        base = (base * base) % modu;
+        exp >>= 1;
+    }
+    result
+}
+
+// 8-bit reversal for indices 0..255
+fn bitrev(k: usize) -> usize
+    ensures { result < 128 }
+{
+    let mut result = 0usize;
+    let mut i = 0;
+    while i < 7 {
+        if (k & (1 << i)) != 0 {
+            result |= 1 << (6 - i);
+        }
+        i += 1;
+    }
+    result
+}
+
+fn calc_zeta(exp: usize) -> i32
+    requires { exp ≤ 1000000 }
+    ensures { (pos 0 ≤ℤ result) × (result <ℤ pos 3329) }
+{
+    pow_mod(ROOT as u64, exp as u64, Q as u64) as i32
+}
+
+// zeta(k) = ROOT^(bitrev(k)) mod Q
+pub(crate) fn zeta(k: usize) -> i32
+    ensures { (pos 0 ≤ℤ result) × (result <ℤ pos 3329) }
+{
+    calc_zeta(bitrev(k))
+}
+
+// zeta2(k) = ROOT^(2*bitrev(k) + 1) mod Q  (odd exponents)
+pub(crate) fn zeta2(k: usize) -> i32
+    ensures { (pos 0 ≤ℤ result) × (result <ℤ pos 3329) }
+{
+    let r = bitrev(k);
+    calc_zeta(2 * r + 1)
+}
+
+// Called only with the compression widths ML-KEM actually uses (1, 4, 5,
+// 10, 11 bits) and x already reduced mod Q. Computed in i64, with only
+// the final (small, provably-in-range) result cast back to i32 --
+// avoids every intermediate-overflow goal that doing this in i32 (as
+// mlkem-ref does, relying on wrapping not mattering for the final %)
+// would need separately justified.
+pub(crate) fn compress(d: usize, x: i32) -> i32
+    requires { (1 ≤ d) × (d ≤ 12) × (pos 0 ≤ℤ x) × (x <ℤ pos 3329) }
+{
+    let xw = x as i64;
+    let qw = Q as i64;
+    let r = (((xw << d) + qw / 2) / qw) % (1i64 << d);
+    (r % 4096) as i32
+}
+
+// `y` is a `d`-bit compressed value, so 0 <= y < 2^d. Same i64-then-cast
+// shape as `compress`, for the same reason.
+pub(crate) fn decompress(d: usize, y: i32) -> i32
+    requires { (1 ≤ d) × (d ≤ 12) × (pos 0 ≤ℤ y) × (y <ℤ pos 4096) }
+    ensures { (pos 0 ≤ℤ result) × (result <ℤ pos 3329) }
+{
+    let yw = y as i64;
+    let qw = Q as i64;
+    let r = ((yw * qw + (1i64 << (d - 1))) >> d) % qw;
+    (r % 3329) as i32
+}
+
+// `bits` is at most N*12 = 3072 long at every call site below (the
+// widest encode/decode width, 12, times N=256 coefficients).
+pub(crate) fn to_bytes(bits: &[bool], result: &mut [u8])
+    requires { length bits.now ≤ 4096 }
+{
+    let mut i = 0;
+    while i * 8 < bits.len() && i < result.len() {
+        let mut byte = 0u8;
+        let mut j = 0;
+        while j < 8 && i * 8 + j < bits.len() {
+            if bits[i * 8 + j] {
+                byte |= 1 << j;
+            }
+            j += 1;
+        }
+        result[i] = byte;
+        i += 1;
+    }
+}
+
+// Algorithm 4: Convert bytes to bits (LSB first)
+pub(crate) fn to_bits(b: &[u8], bits: &mut [bool]) {
+    let mut idx = 0;
+    let mut bi = 0;
+    while bi < b.len() {
+        let byte = b[bi];
+        let mut j = 0;
+        while j < 8 {
+            if idx < bits.len() {
+                bits[idx] = (byte >> j) & 1 == 1;
+                idx += 1;
+            }
+            j += 1;
+        }
+        bi += 1;
+    }
+}
+
+// Called only with the encoding widths ML-KEM actually uses (1, 4, 5,
+// 10, 11, 12 bits).
+pub(crate) fn encode(d: usize, f: &[i32; N], out: &mut [u8], bits: &mut [bool; N * 12])
+    requires { (1 ≤ d) × (d ≤ 12) }
+{
+    let mut bit_idx = 0;
+
+    let mut i = 0;
+    while i < N {
+        let mut a = f[i];
+        let mut k = 0;
+        while k < d {
+            if bit_idx < bits.len() {
+                bits[bit_idx] = (a & 1) == 1;
+                bit_idx += 1;
+                a >>= 1;
+            }
+            k += 1;
+        }
+        i += 1;
+    }
+
+    to_bytes(&bits[..bit_idx], out);
+}
+
+// Same width restriction as `encode`.
+pub(crate) fn decode(d: usize, b: &[u8], f: &mut [i32; N], bits: &mut [bool; N * 12])
+    requires { (1 ≤ d) × (d ≤ 12) }
+    ensures {
+      (i : ℕ) (v : ℤ) → get_elem? f.new i ≡ Some v →
+        (pos 0 ≤ℤ v) × (v <ℤ pos 4096) × (d ≡ 12 → v <ℤ pos 3329)
+    }
+{
+    to_bits(b, bits);
+    let m = if d == 12 { Q } else { 1 << d };
+
+    let mut i = 0;
+    while i < N {
+        // `val` accumulates each bit `j` exactly once, into a position
+        // (`1 << j`) no earlier iteration has touched -- so `+=` is
+        // bit-for-bit identical to mlkem-ref's `|=` here, but keeps
+        // `val`'s non-negativity a matter of plain linear arithmetic
+        // instead of bitwise-OR sign reasoning the prover has no ready
+        // lemma for on signed `i32` (same issue, and same fix, as
+        // `sample_uniform`'s `d1`/`d2` -- see rattle-mlkem-port-notes.md).
+        let mut val = 0i32;
+        let mut j = 0;
+        while j < d {
+            if bits[i * d + j] {
+                val += 1 << j;
+            }
+            j += 1;
+        }
+        f[i] = val % m;
+        i += 1;
+    }
+}
+
+// Called only with the two noise widths ML-KEM actually uses (eta = 2
+// or 3).
+pub(crate) fn sample_noise(eta: usize, b: &[u8], out: &mut [i32; N], bits: &mut [bool; N * 12])
+    requires { (1 ≤ eta) × (eta ≤ 4) }
+    ensures { (i : ℕ) (v : ℤ) → get_elem? out.new i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329) }
+{
+    to_bits(b, bits);
+
+    let mut i = 0;
+    while i < N {
+        let mut x = 0;
+        let mut y = 0;
+
+        let mut j = 0;
+        while j < eta {
+            if bits[2 * i * eta + j] {
+                x += 1;
+            }
+            if bits[2 * i * eta + eta + j] {
+                y += 1;
+            }
+            j += 1;
+        }
+
+        out[i] = modq(x - y, Q);
+        i += 1;
+    }
+}
+
+// Algorithm 9: Forward NTT
+pub(crate) fn ntt(f: &[i32; N], out: &mut [i32; N])
+    requires {
+      (i : ℕ) (v : ℤ) → get_elem? f.now i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)
+    }
+    ensures { (i : ℕ) (v : ℤ) → get_elem? out.new i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329) }
+{
+    let mut copy_i = 0;
+    while copy_i < N {
+        out[copy_i] = f[copy_i];
+        copy_i += 1;
+    }
+    let mut k = 1;
+    let mut length = 128;
+    let mut p: usize = 7;
+
+    while length >= 2 {
+        let mut start = 0;
+        while start < N {
+            let z = zeta(k);
+            k += 1;
+
+            let mut j = start;
+            while j < start + length {
+                let t = modq64((z as i64) * (out[j + length] as i64), Q);
+                out[j + length] = modq64((out[j] as i64) - (t as i64), Q);
+                out[j] = modq64((out[j] as i64) + (t as i64), Q);
+                j += 1;
+            }
+
+            start += 2 * length;
+        }
+        length /= 2;
+        p -= 1;
+    }
+}
+
+// Algorithm 10: Inverse NTT
+pub(crate) fn inv_ntt(ntt_f: &[i32; N], out: &mut [i32; N])
+    requires {
+      (i : ℕ) (v : ℤ) → get_elem? ntt_f.now i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)
+    }
+    ensures { (i : ℕ) (v : ℤ) → get_elem? out.new i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329) }
+{
+    let mut copy_i = 0;
+    while copy_i < N {
+        out[copy_i] = ntt_f[copy_i];
+        copy_i += 1;
+    }
+    let mut k = 127usize;
+    let mut length = 2;
+    let mut p: usize = 1;
+
+    while length <= N / 2 {
+        let mut start = 0;
+        while start < N {
+            let z = zeta(k);
+            k -= 1;
+
+            prove! { start + length ≤ 256 };
+
+            let mut j = start;
+            while j < start + length {
+                let t = out[j];
+                out[j] = modq64((t as i64) + (out[j + length] as i64), Q);
+                out[j + length] = modq64((z as i64) * ((out[j + length] as i64) - (t as i64)), Q);
+                j += 1;
+            }
+
+            start += 2 * length;
+        }
+        length *= 2;
+        p += 1;
+    }
+
+    let mut i = 0;
+    while i < N {
+        out[i] = modq64((out[i] as i64) * 3303, Q);
+        i += 1;
+    }
+}
+
+// Algorithm 11: Multiply two polynomials in NTT domain. `ntt_f`/`ntt_g`
+// are already-reduced (mod Q) coefficients, as every polynomial this
+// crate passes around is kept.
+pub(crate) fn mul_ntt(ntt_f: &[i32; N], ntt_g: &[i32; N], out: &mut [i32; N])
+    requires {
+      ((i : ℕ) (v : ℤ) → get_elem? ntt_f.now i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) ×
+      ((i : ℕ) (v : ℤ) → get_elem? ntt_g.now i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329))
+    }
+{
+    let mut i = 0;
+    while i < N / 2 {
+        let a0 = ntt_f[2 * i] as i64;
+        let a1 = ntt_f[2 * i + 1] as i64;
+        let b0 = ntt_g[2 * i] as i64;
+        let b1 = ntt_g[2 * i + 1] as i64;
+        let gamma = zeta2(i) as i64;
+
+        let p0 = a0 * b0;
+        let ab1 = a1 * b1;
+        let p1 = ab1 * gamma;
+        let p2 = a0 * b1;
+        let p3 = a1 * b0;
+        // Each factor is < 3329 (the `requires`/`ensures` above), so
+        // these products are nowhere near i64::MAX individually -- but
+        // the tactic only tracks "fits i64" for each, not a concrete
+        // numeric bound, so it can't tell their *sum* is safe without
+        // being told the tighter bound explicitly. `p1` is split into
+        // two pairwise steps since the tactic can chain a 2-factor
+        // bound but not a 3-factor one in one go.
+        prove! { p0 <ℤ pos 11082241 };
+        prove! { ab1 <ℤ pos 11082241 };
+        prove! { p1 <ℤ pos 36903459989 };
+        prove! { p2 <ℤ pos 11082241 };
+        prove! { p3 <ℤ pos 11082241 };
+        let c0 = modq64(p0 + p1, Q);
+        let c1 = modq64(p2 + p3, Q);
+
+        out[2 * i] = c0;
+        out[2 * i + 1] = c1;
+        i += 1;
+    }
+}
+
+// Done in i64 (like `compress`/`decompress`) so the add/sub itself can
+// never overflow regardless of what range the caller's `i32`s happen to
+// be in -- avoids needing a `requires` on every element of `u`/`v`.
+pub(crate) fn padd(u: &[i32; N], v: &[i32; N], out: &mut [i32; N])
+    ensures { (i : ℕ) (v : ℤ) → get_elem? out.new i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329) }
+{
+    let mut i = 0;
+    while i < N {
+        out[i] = modq64((u[i] as i64) + (v[i] as i64), Q);
+        i += 1;
+    }
+}
+
+pub(crate) fn psub(u: &[i32; N], v: &[i32; N], out: &mut [i32; N])
+    ensures { (i : ℕ) (v : ℤ) → get_elem? out.new i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329) }
+{
+    let mut i = 0;
+    while i < N {
+        out[i] = modq64((u[i] as i64) - (v[i] as i64), Q);
+        i += 1;
+    }
+}
+
+#[derive(Drop)]
+pub(crate) struct MatVecScratch {
+    pub(crate) acc: [i32; N],
+    pub(crate) prod: [i32; N],
+    pub(crate) temp: [i32; N],
+}
+
+impl MatVecScratch {
+    pub(crate) const fn new() -> Self {
+        Self { acc: [0i32; N], prod: [0i32; N], temp: [0i32; N] }
+    }
+}
+
+#[derive(Drop)]
+pub(crate) struct DotScratch {
+    pub(crate) acc: [i32; N],
+    pub(crate) prod: [i32; N],
+    pub(crate) temp: [i32; N],
+}
+
+impl DotScratch {
+    pub(crate) const fn new() -> Self {
+        Self { acc: [0i32; N], prod: [0i32; N], temp: [0i32; N] }
+    }
+}
+
+// Matrix-vector multiplication in NTT domain. `k` is the real (≤MAX_K)
+// dimension in use; `a`/`s` hold already-reduced (mod Q) coefficients,
+// as every polynomial this crate passes around is kept -- both needed
+// by `mul_ntt`'s own contract.
+pub(crate) fn mat_vec(
+    a: &[[[i32; N]; MAX_K]; MAX_K],
+    s: &[[i32; N]; MAX_K],
+    k: usize,
+    out: &mut [[i32; N]; MAX_K],
+    sc: &mut MatVecScratch,
+)
+    requires {
+      (1 ≤ k) × (k ≤ 4) ×
+      ((i : ℕ) (j : ℕ) (row : List (List ℤ)) (col : List ℤ) →
+        get_elem? a.now i ≡ Some row → i < k →
+        get_elem? row j ≡ Some col → j < k →
+        (x : ℕ) (v : ℤ) → get_elem? col x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) ×
+      ((j : ℕ) (col : List ℤ) →
+        get_elem? s.now j ≡ Some col → j < k →
+        (x : ℕ) (v : ℤ) → get_elem? col x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329))
+    }
+    ensures {
+      (i : ℕ) (row : List ℤ) → get_elem? out.new i ≡ Some row → i < k →
+        (x : ℕ) (v : ℤ) → get_elem? row x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)
+    }
+{
+    let mut i = 0;
+    while i < k {
+        sc.acc = [0i32; N];
+        let mut j = 0;
+        while j < k {
+            mul_ntt(&a[i][j], &s[j], &mut sc.prod);
+            padd(&sc.acc, &sc.prod, &mut sc.temp);
+            sc.acc = sc.temp;
+            j += 1;
+        }
+        out[i] = sc.acc;
+        i += 1;
+    }
+}
+
+// Dot product in NTT domain. Same `k`/mod-Q requirements as `mat_vec`.
+pub(crate) fn dot(
+    u: &[[i32; N]; MAX_K],
+    v: &[[i32; N]; MAX_K],
+    k: usize,
+    out: &mut [i32; N],
+    sc: &mut DotScratch,
+)
+    requires {
+      (1 ≤ k) × (k ≤ 4) ×
+      ((i : ℕ) (row : List ℤ) →
+        get_elem? u.now i ≡ Some row → i < k →
+        (x : ℕ) (val : ℤ) → get_elem? row x ≡ Some val → (pos 0 ≤ℤ val) × (val <ℤ pos 3329)) ×
+      ((i : ℕ) (row : List ℤ) →
+        get_elem? v.now i ≡ Some row → i < k →
+        (x : ℕ) (val : ℤ) → get_elem? row x ≡ Some val → (pos 0 ≤ℤ val) × (val <ℤ pos 3329))
+    }
+    ensures {
+      (i : ℕ) (v : ℤ) → get_elem? out.new i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)
+    }
+{
+    sc.acc = [0i32; N];
+
+    let mut i = 0;
+    while i < k {
+        mul_ntt(&u[i], &v[i], &mut sc.prod);
+        padd(&sc.acc, &sc.prod, &mut sc.temp);
+        sc.acc = sc.temp;
+        i += 1;
+    }
+
+    *out = sc.acc;
+}
+
+// Vector addition
+pub(crate) fn vadd(
+    u: &[[i32; N]; MAX_K],
+    v: &[[i32; N]; MAX_K],
+    k: usize,
+    out: &mut [[i32; N]; MAX_K],
+)
+    requires { k ≤ 4 }
+{
+    let mut i = 0;
+    while i < k {
+        padd(&u[i], &v[i], &mut out[i]);
+        i += 1;
+    }
+}
+
+#[test]
+fn modq_always_nonnegative() {
+    let mut x = -10_000;
+    while x <= 10_000 {
+        assert!(modq(x, Q) >= 0);
+        assert!(modq(x, Q) < Q);
+        x += 37;
+    }
+}
+
+#[test]
+fn modq64_matches_modq_in_range() {
+    let mut x: i32 = -5000;
+    while x <= 5000 {
+        assert_eq!(modq64(x as i64, Q), modq(x, Q));
+        x += 13;
+    }
+}
+
+#[test]
+fn bitrev_is_self_inverse_on_7_bits() {
+    let mut k = 0usize;
+    while k < 128 {
+        assert_eq!(bitrev(bitrev(k)), k);
+        k += 1;
+    }
+}
+
+#[test]
+fn bitrev_zero_is_zero() {
+    assert_eq!(bitrev(0), 0);
+}
+
+#[test]
+fn zeta_matches_known_fips203_values() {
+    // FIPS 203 Appendix A, first few values of zeta.
+    assert_eq!(zeta(0), 1);
+    assert_eq!(zeta(1), 1729);
+    assert_eq!(zeta(2), 2580);
+    assert_eq!(zeta(3), 3289);
+}
+
+#[test]
+fn zeta2_is_odd_power_of_root() {
+    // zeta2(0) = ROOT^1 mod Q = 17
+    assert_eq!(zeta2(0), 17);
+}
+
+// Factored out of `compress_decompress_stays_in_range` so each of the
+// five compression widths ML-KEM actually uses is a literal `d` at its
+// own call site -- `compress`/`decompress`'s own `requires` (`1 <= d <=
+// 12`) is then trivially satisfied there, with no need to prove it for
+// an arbitrary element of a `widths` array first.
+fn check_compress_decompress_range(d: usize)
+    requires { (1 ≤ d) × (d ≤ 12) }
+{
+    let mut x = 0;
+    while x < Q {
+        let c = compress(d, x);
+        assert!(c >= 0);
+        assert!(c < (1 << d));
+        let y = decompress(d, c);
+        assert!(y >= 0);
+        assert!(y < Q);
+        x += 1;
+    }
+}
+
+#[test]
+fn compress_decompress_stays_in_range() {
+    // compress(d, x) is a d-bit value, and decompress of that is a value
+    // mod Q, for every compression width used by ML-KEM (1, 4, 5, 10, 11
+    // bits). (A tight roundtrip-error bound is checked in mlkem-ref's own
+    // KAT-backed test suite; this feasibility port only re-checks the
+    // range invariants that are cheap to state without that harness.)
+    check_compress_decompress_range(1);
+    check_compress_decompress_range(4);
+    check_compress_decompress_range(5);
+    check_compress_decompress_range(10);
+    check_compress_decompress_range(11);
+}
+
+#[test]
+fn compress_of_zero_is_zero() {
+    assert_eq!(compress(1, 0), 0);
+    assert_eq!(compress(11, 0), 0);
+}
+
+#[test]
+fn decompress_of_zero_is_zero() {
+    assert_eq!(decompress(1, 0), 0);
+    assert_eq!(decompress(11, 0), 0);
+}

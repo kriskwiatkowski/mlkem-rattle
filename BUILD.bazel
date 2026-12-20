@@ -6,6 +6,17 @@ load("@rattle//bazel:rules.bzl", "rattle_exports", "rattle_library", "rattle_tes
 rattle_library(
     name = "mlkem_arith",
     deps = ["@rattle//library/std"],
+    # keccak_streaming_test's loop re-enters squeeze's `requires` on every
+    # iteration over a plain local `Keccak`; stating that as a loop
+    # invariant needs a `given`-namespace entry that only exists when the
+    # `.tests` variant is built, but this crate's one shared
+    # proofs/Invariants.antt is checked against both variants and fails
+    # for the main one if it names something that only exists in the
+    # other. It still compiles and runs as an ordinary test -- exercising
+    # exactly what sample_uniform.rs's dialect loop already does for the
+    # same reason -- just not statically proved. See that test's own
+    # header comment.
+    unproved_tests = ["keccak_streaming_test"],
 )
 
 rattle_test(

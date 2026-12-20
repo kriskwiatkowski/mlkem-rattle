@@ -15,21 +15,51 @@ sets (ML-KEM-512/768/1024), and passes all 240 official ACVP KAT vectors
 Keccak-f[1600]/FIPS-202 (SHA3-256/512, SHAKE-128/256), is hand-ported
 Rattle code — no FFI boundary to a foreign hash implementation. (An
 earlier version of this port called out to RustCrypto's `sha3` crate via
-`extern "Rust"` instead; `src/keccak.rs`'s header comment and
+`extern "Rust"` instead; `src/keccak.rt`'s header comment and
 `rattle-mlkem-port-notes.md` record that history, for anyone curious why
 a FFI shim briefly existed and was then replaced.)
+
+**Proof status**: `src/keccak.rt` and `src/mlkem_hashing.rt` are plain
+Rattle, discharged by real AnTT proofs — no overflow, no out-of-bounds
+access, no silent-truncation risk, and termination, for every function
+there. `src/mlkem.rs` (NTT, PKE, the KEM wrappers) is still dialect. This
+is *safety-and-termination* proof, not full functional correctness
+against the FIPS 203/204 math spec — proving the code computes the
+mathematically specified ML-KEM, not just that it can't crash, would need
+writing AnTT models of SHA3/NTT/ML-KEM from scratch and is a separate,
+larger undertaking not attempted here.
+
+**`sample_uniform` cannot be proved, and is not attempted.** Its
+rejection-sampling loop (`while count < 256 { ... }`, retrying on
+rejected samples until it has enough) has no fixed iteration bound — it
+is only *probabilistically* guaranteed to terminate, and a classical
+total-correctness proof has no way to state that, let alone discharge
+it. This is not a gap specific to this port: no mainstream verified-crypto
+project (HACL*/F* included) proves termination of ML-KEM's rejection
+sampling either, for the same structural reason. It is kept in its own
+dialect file, `src/sample_uniform.rs`, precisely so this one, deliberate
+exception is visible and doesn't need to be threaded through the rest of
+the proof effort. The one other dialect exception, `keccak.rt`'s
+streaming-vs-one-shot test (`src/keccak_streaming_test.rs`), is unrelated
+and unproved only for a build-tooling reason explained in its own header
+comment, not a termination problem.
 
 ## Layout
 
 - `src/lib.rs`, `src/mlkem.rs` — the ML-KEM port itself (arithmetic, NTT,
   PKE, the KEM wrappers), as Rattle's "Rust dialect" (`.rs` files).
-- `src/keccak.rs` — Keccak-f[1600]/FIPS-202 (SHA3-256/512, SHAKE-128/256),
-  ported from the EPCC hash crate's 64-bit backend. Also dialect.
-- `src/mlkem_hashing.rs` — thin wrappers matching mlkem-ref's own
-  `hash`/`kdf`/`prf`/`expand`/`sample_uniform` naming, over `keccak.rs`.
-  The name is a holdover from when this module was an FFI boundary (see
-  above); it is kept to avoid churning every call site, even though
-  nothing here is FFI anymore.
+- `src/keccak.rt` — Keccak-f[1600]/FIPS-202 (SHA3-256/512, SHAKE-128/256),
+  ported from the EPCC hash crate's 64-bit backend. Plain Rattle, proved
+  (see "Proof status" above).
+- `src/mlkem_hashing.rt` — thin wrappers matching mlkem-ref's own
+  `hash`/`kdf`/`prf`/`expand` naming, over `keccak.rt`. Also plain Rattle
+  and proved. The name is a holdover from when this module was an FFI
+  boundary (see above); it is kept to avoid churning every call site,
+  even though nothing here is FFI anymore.
+- `src/sample_uniform.rs` — `sample_uniform`'s rejection-sampling loop,
+  split out so it can stay dialect (see its header comment for why).
+- `src/keccak_streaming_test.rs` — one test split out of `keccak.rt` for
+  the same reason (see its header comment).
 - `src/exports.rs` — `extern "C"` exports of the KEM functions, for the
   ACVP wrapper and benchmark binaries below to call.
 - `wrapper/` — plain Rust (not Rattle) binaries that link the exports:
@@ -79,7 +109,7 @@ if run directly. Always build/run the *joined* targets,
 bazel test //:mlkem_arith_test --test_output=all
 ```
 
-Arithmetic properties; `src/keccak.rs`'s own known-answer tests for
+Arithmetic properties; `src/keccak.rt`'s own known-answer tests for
 SHA3-256/512 and SHAKE-128/256 (including multi-block absorb/squeeze and
 streaming-vs-one-shot consistency, checked against Python's stdlib
 `hashlib`, independent of the crate this was ported from); and one
@@ -134,7 +164,7 @@ amortizing one allocation across many calls the way `mlkem-ref`'s bench
 does). Treat the numbers as indicative, not a rigorous measurement.
 
 Last recorded results (500 iterations, this machine, with the hand-ported
-`src/keccak.rs` — noticeably faster than an earlier FFI-to-RustCrypto
+`src/keccak.rt` — noticeably faster than an earlier FFI-to-RustCrypto
 version of this port, most likely because that version's streaming XOF
 went through a `Box<dyn XofReader>` trait object and an FFI call on every
 3-byte squeeze during sampling, where this one doesn't):

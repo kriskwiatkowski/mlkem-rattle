@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileContributor: Kris Kwiatkowski
+//
+// FIPS 203 Algorithm 7 (sample_uniform): matches mlkem-ref's
+// `sample_uniform` (src/lib.rs:539) coefficient-for-coefficient. Reads
+// SHAKE128(rho || j || i) three bytes at a time, keeps each 12-bit
+// candidate that is < Q (rejecting the rest), and stops once `out` has
+// crate::N accepted coefficients.
+//
+// Kept in the Rust dialect (`#![dialect(Rust)]`, below), separate from
+// mlkem_hashing.rt's plain-Rattle functions: its `while count < 256`
+// loop has no bound a classical total-correctness proof can state. Each
+// 3-byte squeeze has roughly an 82% chance of yielding at least one
+// usable (< 3329) 12-bit value, so this terminates with overwhelming
+// probability, but not provably in the sense AnTT's termination checker
+// needs without treating the XOF as an idealized infinite random oracle
+// — a separate, nontrivial argument that real verified-crypto projects
+// (HACL*/F* included) generally don't attempt either. See
+// rattle-mlkem-port-notes.md for the fuller discussion. It is a `.rt`
+// file (not `.rs`) only so it can carry the `ensures` below -- dialect
+// semantics (and this file's termination exemption) are unchanged; see
+// tests/dialect/README.md.
+
+#![dialect(Rust)]
+
+use crate::keccak;
+
+ghost { from RattleIntegers.Integer use pos, ◌<ℤ◌, ◌≤ℤ◌ };
+ghost { from native.List use get_elem? };
+ghost { from RattleGenerated.Prelude use List };
+
+pub fn sample_uniform(rho: &[u8; 32], i: usize, j: usize, out: &mut [i32; 256])
+    ensures { (idx : ℕ) (v : ℤ) → get_elem? out.new idx ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329) }
+{
+    let mut input = [0u8; 34];
+    let mut p = 0;
+    while p < 32 {
+        input[p] = rho[p];
+        p += 1;
+    }
+    input[32] = j as u8;
+    input[33] = i as u8;
+    let mut state = keccak::shake128_xof_new(&input[..]);
+
+    let mut count = 0;
+    let mut buf = [0u8; 3];
+    while count < 256 {
+        keccak::shake128_xof_squeeze(&mut state, &mut buf);
+
+        // `a | b` with `a`/`b` from non-overlapping bit ranges is `a + b`
+        // (`buf[0]` occupies bits 0-7, the masked-and-shifted `buf[1]`
+        // term occupies bits 8-11 for `d1`; `buf[1]>>4` occupies bits
+        // 0-3, `buf[2]<<4` occupies bits 4-11 for `d2`) -- written as
+        // addition/multiplication here, equivalent to mlkem-ref's `|`-
+        // based form bit for bit, since it keeps every intermediate
+        // value's non-negativity a matter of plain linear arithmetic
+        // instead of bitwise-OR sign reasoning that Rattle's prover
+        // doesn't have a ready lemma for on *signed* i32 operands.
+        let d1 = (buf[0] as i32) + ((buf[1] as i32) % 16) * 256;
+        let d2 = ((buf[1] as i32) / 16) + (buf[2] as i32) * 16;
+
+        if d1 < 3329 {
+            out[count] = d1;
+            count += 1;
+        }
+        if d2 < 3329 && count < 256 {
+            out[count] = d2;
+            count += 1;
+        }
+    }
+}

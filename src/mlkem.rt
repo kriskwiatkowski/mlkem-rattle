@@ -7,21 +7,33 @@
 // `Workspace` the caller owns, per mlkem-ref's own comment on this (see
 // its "Workspace" section).
 //
-// This is the "Rust dialect" (`.rs`) path, like lib.rs: checked
+// This is the Rust dialect (`#![dialect(Rust)]`, below): checked
 // arithmetic panics on overflow rather than needing a hand-written proof
-// here, deferring that to follow-on work (see lib.rs's header comment).
+// for that, same as the original scope decision in lib.rs's header
+// comment. It is a `.rt` file (not `.rs`) only so it can carry
+// `requires`/`ensures` contracts at all -- the dialect itself, and what
+// it proves without a spec, is unchanged; see tests/dialect/README.md's
+// "You can't write a contract ... in [a `.rs` file]".
 //
 // Hashing goes through the `mlkem_hashing` module (hash/kdf/prf_xof/
 // expand/sample_uniform), which is itself genuine Rattle code backed by
-// keccak.rs — not an FFI boundary (see keccak.rs's header comment for
+// keccak.rt — not an FFI boundary (see keccak.rt's header comment for
 // why that changed from the original scope decision in
-// rattle-mlkem-port-notes.md).
+// rattle-mlkem-port-notes.md). Polynomial/NTT arithmetic goes through
+// `arith`, also plain Rattle and proved now (see its header comment).
+// The `requires`/`ensures` added here thread arith's/sample_uniform's
+// own contracts through pke_gen/pke_enc/pke_dec's call sites -- still
+// safety/termination scope, not full functional correctness.
+
+#![dialect(Rust)]
 
 use crate::mlkem_hashing;
-use crate::{
-    MAX_K, N, compress, decode, decompress, dot, encode, inv_ntt, mat_vec, mul_ntt, ntt, padd,
-    psub, sample_noise, vadd, DotScratch, MatVecScratch,
+use crate::sample_uniform;
+use crate::arith::{
+    compress, decode, decompress, dot, encode, inv_ntt, mat_vec, mul_ntt, ntt, padd, psub,
+    sample_noise, vadd, DotScratch, MatVecScratch,
 };
+use crate::{MAX_K, N};
 
 pub const MAX_PUBLIC_KEY_BYTES: usize = 1568; // ML-KEM-1024
 pub const MAX_SECRET_KEY_BYTES: usize = 3168; // ML-KEM-1024
@@ -40,7 +52,14 @@ pub struct MLKEMParameters {
 }
 
 impl MLKEMParameters {
-    pub fn new(name: &str) -> Option<Self> {
+    pub fn new(name: &str) -> Option<Self>
+        ensures {
+            (q : Self) → result ≡ Some q →
+            (1 ≤ q.k) × (q.k ≤ 4) ×
+            (1 ≤ q.eta1) × (q.eta1 ≤ 4) × (1 ≤ q.eta2) × (q.eta2 ≤ 4) ×
+            (1 ≤ q.du) × (q.du ≤ 12) × (1 ≤ q.dv) × (q.dv ≤ 12)
+        }
+    {
         match name {
             "ML-KEM-512" => Some(MLKEMParameters {
                 k: 2,
@@ -294,7 +313,13 @@ impl Workspace {
 }
 
 // Algorithm 13: PKE Key Generation
-fn pke_gen(d: &[u8], p: &MLKEMParameters, ek: &mut [u8], dk: &mut [u8], sc: &mut PkeGenScratch) {
+fn pke_gen(d: &[u8], p: &MLKEMParameters, ek: &mut [u8], dk: &mut [u8], sc: &mut PkeGenScratch)
+    requires {
+        (1 ≤ p.now.k) × (p.now.k ≤ 4) ×
+        (1 ≤ p.now.eta1) × (p.now.eta1 ≤ 4) ×
+        (1 ≤ p.now.du) × (p.now.du ≤ 12) × (1 ≤ p.now.dv) × (p.now.dv ≤ 12)
+    }
+{
     sc.input[..d.len()].copy_from_slice(d);
     sc.input[32] = p.k as u8;
 
@@ -305,7 +330,7 @@ fn pke_gen(d: &[u8], p: &MLKEMParameters, ek: &mut [u8], dk: &mut [u8], sc: &mut
     while i < p.k {
         let mut j = 0;
         while j < p.k {
-            mlkem_hashing::sample_uniform(&sc.rho, i, j, &mut sc.ntt_a[i][j]);
+            sample_uniform::sample_uniform(&sc.rho, i, j, &mut sc.ntt_a[i][j]);
             j += 1;
         }
         i += 1;
@@ -355,7 +380,13 @@ fn pke_gen(d: &[u8], p: &MLKEMParameters, ek: &mut [u8], dk: &mut [u8], sc: &mut
 }
 
 // Algorithm 14: PKE Encryption
-fn pke_enc(ek: &[u8], m: &[u8], r: &[u8], p: &MLKEMParameters, c: &mut [u8], sc: &mut PkeEncScratch) {
+fn pke_enc(ek: &[u8], m: &[u8], r: &[u8], p: &MLKEMParameters, c: &mut [u8], sc: &mut PkeEncScratch)
+    requires {
+        (1 ≤ p.now.k) × (p.now.k ≤ 4) ×
+        (1 ≤ p.now.eta1) × (p.now.eta1 ≤ 4) × (1 ≤ p.now.eta2) × (p.now.eta2 ≤ 4) ×
+        (1 ≤ p.now.du) × (p.now.du ≤ 12) × (1 ≤ p.now.dv) × (p.now.dv ≤ 12)
+    }
+{
     // Parse public key
     let mut i = 0;
     while i < p.k {
@@ -370,7 +401,7 @@ fn pke_enc(ek: &[u8], m: &[u8], r: &[u8], p: &MLKEMParameters, c: &mut [u8], sc:
     while i < p.k {
         let mut j = 0;
         while j < p.k {
-            mlkem_hashing::sample_uniform(&rho, j, i, &mut sc.ntt_a[i][j]);
+            sample_uniform::sample_uniform(&rho, j, i, &mut sc.ntt_a[i][j]);
             j += 1;
         }
         i += 1;
@@ -444,7 +475,12 @@ fn pke_enc(ek: &[u8], m: &[u8], r: &[u8], p: &MLKEMParameters, c: &mut [u8], sc:
 }
 
 // Algorithm 15: PKE Decryption
-fn pke_dec(dk: &[u8], c: &[u8], p: &MLKEMParameters, m: &mut [u8], sc: &mut PkeDecScratch) {
+fn pke_dec(dk: &[u8], c: &[u8], p: &MLKEMParameters, m: &mut [u8], sc: &mut PkeDecScratch)
+    requires {
+        (1 ≤ p.now.k) × (p.now.k ≤ 4) ×
+        (1 ≤ p.now.du) × (p.now.du ≤ 12) × (1 ≤ p.now.dv) × (p.now.dv ≤ 12)
+    }
+{
     let c1_end = 32 * p.du * p.k;
 
     // Decode and decompress u
@@ -505,7 +541,13 @@ pub fn ml_kem_keygen(
     ek: &mut [u8],
     dk: &mut [u8],
     ws: &mut Workspace,
-) {
+)
+    requires {
+        (1 ≤ p.now.k) × (p.now.k ≤ 4) ×
+        (1 ≤ p.now.eta1) × (p.now.eta1 ≤ 4) ×
+        (1 ≤ p.now.du) × (p.now.du ≤ 12) × (1 ≤ p.now.dv) × (p.now.dv ≤ 12)
+    }
+{
     pke_gen(
         &d[..],
         p,
@@ -537,7 +579,13 @@ pub fn ml_kem_encaps(
     k: &mut [u8; 32],
     c: &mut [u8],
     ws: &mut Workspace,
-) {
+)
+    requires {
+        (1 ≤ p.now.k) × (p.now.k ≤ 4) ×
+        (1 ≤ p.now.eta1) × (p.now.eta1 ≤ 4) × (1 ≤ p.now.eta2) × (p.now.eta2 ≤ 4) ×
+        (1 ≤ p.now.du) × (p.now.du ≤ 12) × (1 ≤ p.now.dv) × (p.now.dv ≤ 12)
+    }
+{
     mlkem_hashing::hash(&ek[..p.public_key_length], &mut ws.encaps.h_ek);
 
     ws.encaps.input[..32].copy_from_slice(m);
@@ -557,7 +605,13 @@ pub fn ml_kem_encaps(
 }
 
 // Algorithm 21: ML-KEM Decapsulation
-pub fn ml_kem_decaps(dk: &[u8], c: &[u8], p: &MLKEMParameters, k: &mut [u8; 32], ws: &mut Workspace) {
+pub fn ml_kem_decaps(dk: &[u8], c: &[u8], p: &MLKEMParameters, k: &mut [u8; 32], ws: &mut Workspace)
+    requires {
+        (1 ≤ p.now.k) × (p.now.k ≤ 4) ×
+        (1 ≤ p.now.eta1) × (p.now.eta1 ≤ 4) × (1 ≤ p.now.eta2) × (p.now.eta2 ≤ 4) ×
+        (1 ≤ p.now.du) × (p.now.du ≤ 12) × (1 ≤ p.now.dv) × (p.now.dv ≤ 12)
+    }
+{
     let dk_pke_end = 384 * p.k;
     let ek_pke_end = dk_pke_end + p.public_key_length;
     let h_end = ek_pke_end + 32;

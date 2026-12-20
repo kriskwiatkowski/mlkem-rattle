@@ -6,5 +6,804 @@
 -- section. Most of this crate's bounds/overflow goals are the ordinary
 -- kind this tactic is meant for (loop-invariant array indices, fixed-size
 -- buffer lengths); anything it can't close shows up as an unproved goal,
--- which gets a hand-written one in proofs/ instead of relying on this.
+-- which gets a hand-written one here instead of relying on this.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.mlkem_arith.crate.needs use
+  arith-mul_ntt-prove-5-goal,
+  arith-ntt-loop-length-init-goal,
+  arith-ntt-in_bounds-out-2-goal,
+  arith-ntt-overflow_sub-out-goal,
+  arith-ntt-overflow_add-out-goal,
+  arith-ntt-loop-length-preserved-goal,
+  arith-inv_ntt-loop-length-init-goal,
+  arith-inv_ntt-overflow_add-out-goal,
+  arith-inv_ntt-overflow_sub-out-goal,
+  arith-inv_ntt-loop-length-preserved-goal,
+  arith-inv_ntt-in_bounds-out-2-goal,
+  arith-ntt-loop-copy_i-preserved-goal,
+  arith-inv_ntt-loop-copy_i-preserved-goal,
+  arith-inv_ntt-prove-goal,
+  arith-ntt-in_bounds-out-goal,
+  arith-ntt-loop-start-preserved-goal,
+  arith-check_compress_decompress_range-decompress-y-requires-goal,
+  arith-sample_noise-loop-i-preserved-goal,
+  arith-sample_noise-returns-goal,
+  arith-padd-loop-i-preserved-goal,
+  arith-padd-returns-goal,
+  arith-psub-loop-i-preserved-goal,
+  arith-psub-returns-goal,
+  arith-ntt-loop-j-preserved-goal,
+  arith-inv_ntt-loop-j-preserved-goal,
+  arith-inv_ntt-loop-i-preserved-goal,
+  sample_uniform-sample_uniform-loop-count-preserved-goal,
+  sample_uniform-sample_uniform-returns-goal,
+  mlkem-pke_gen-loop-i-preserved-goal,
+  mlkem-pke_gen-loop-j-preserved-goal,
+  mlkem-pke_gen-loop-i-2-preserved-goal,
+  mlkem-pke_gen-loop-i-3-init-goal,
+  mlkem-pke_gen-loop-i-3-preserved-goal,
+  arith-decode-loop-i-preserved-goal,
+  arith-decode-returns-goal,
+  arith-mat_vec-loop-i-preserved-goal,
+  arith-mat_vec-returns-goal,
+  mlkem-pke_enc-loop-i-preserved-goal,
+  mlkem-pke_enc-loop-j-preserved-goal,
+  mlkem-pke_enc-loop-i-3-preserved-goal,
+  mlkem-pke_enc-loop-i-4-preserved-goal,
+  mlkem-pke_enc-loop-i-5-preserved-goal,
+  mlkem-pke_enc-loop-i-6-preserved-goal,
+  mlkem-pke_dec-loop-i-preserved-goal,
+  mlkem-pke_dec-loop-j-preserved-goal,
+  mlkem-pke_dec-loop-i-3-preserved-goal,
+  mlkem-pke_dec-loop-i-4-preserved-goal
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use auto, with_powers
+from native.List use elements
+from RattleGenerated.Prelude use ℕ, ℤ, ◌*◌, ◌≡◌, ◌+◌, ◌%◌, ◌^◌, ◌≤◌, ◌/◌
+from Prim.Native.Nat use suc
+from std.Path use ap, sym, subst, ◌∙◌
+from RattleChecker.Goals.EachItem use just_written, unwritten
+from native.Decide use ℕ_discrete
+from native.List use get_elem?, set
+from RattleGenerated.Prelude use Some, inl, inr, List
+from RattleIntegers.Integer use pos, ◌≤ℤ◌, ◌<ℤ◌, ◌%ℤ◌
+
+-- `with_powers` (beside `auto`) adds lemmas about powers of two, needed
+-- for compress/decompress's `1 << d`-style bit shifts over a
+-- `requires`-bounded but non-constant `d`. Scoped to just these
+-- functions (the longest-matching-prefix rule in the derivation docs)
+-- since it changes the proof search in a way that broke an unrelated
+-- function (`bitrev`) when tried as the crate-wide default.
+pub from Rattle.core.specs.Lemmas.Auto use with_powers as arith-compress-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use with_powers as arith-decompress-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use with_powers as arith-decode-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use with_powers as arith-encode-default_tactic
+
+-- mul_ntt's fifth `prove!` (p3 = a1*b0 < 3329^2) -- structurally
+-- identical to its third and fourth (ab1, p2), which the default tactic
+-- closes fine, but this one hits its search budget; `grind` (not
+-- `_qf`) gets there.
+pub arith-mul_ntt-prove-5 {𝓁} : arith-mul_ntt-prove-5-goal {𝓁}
+arith-mul_ntt-prove-5 known = grind
+
+-- `k*(2*length) = 2*k*length` by ring identity, so from `k*(2*length) =
+-- X` (an even `X`), `k*length = X/2` follows by plain linear arithmetic
+-- once `k*length` is treated as a single atom -- `omega` alone (not
+-- `grind`) gets this, since it doesn't also have to search for the ring
+-- rewrite itself.
+pub halve_k_length : (k length x : ℕ) → k * (2 * length) ≡ x → (x ≡ 2 * (k * length))
+halve_k_length k length x h = omega only h
+
+-- `256 = 2^8`, so `2^8 % 2^p ≡ 0` for any `p ≤ 8` (`2^8 = 2^p * 2^(8-p)`,
+-- an exact division witnessed by the complementary power).
+pub two_pow_mod_256 : (p : ℕ) → p ≤ 8 → (256 % (2 ^ p)) ≡ 0
+two_pow_mod_256 p h = grind with_powers
+
+-- Halving `2^p` (integer division) and doubling it back gives `2^p`
+-- exactly, for `p ≥ 1` (`2^p = 2 * 2^(p-1)`, so the division has no
+-- remainder).
+pub two_pow_halved : (p : ℕ) → 1 ≤ p → (2 * ((2 ^ p) / 2)) ≡ (2 ^ p)
+two_pow_halved Prim.Native.Nat.zero h = elim h [ ]
+two_pow_halved (suc p') h = grind with_powers
+
+-- Combines `two_pow_halved` with a `k * L ≡ x` fact (`L ≡ 2^p`): since
+-- halving and doubling `L` gives `L` back exactly, `k * (2 * (L/2))`
+-- is just `k * L` again. A dedicated lemma rather than a grind hint,
+-- so the rewrite has only these four hypotheses to search with.
+pub combine_half_pow : (k L p x : ℕ) → L ≡ (2 ^ p) → 1 ≤ p → k * L ≡ x → k * (2 * (L / 2)) ≡ x
+combine_half_pow k L p x hL hp hk = grind (with_powers, hL, hp, hk, two_pow_halved p hp)
+
+-- `ntt`/`inv_ntt`'s remaining goals, past what their loop invariants
+-- (proofs/Invariants.antt) already carry: mostly chaining the
+-- invariant's per-element [0,Q) bound through an equality (the initial
+-- `out := f`/`ntt_f` copy) or through a `set` on the array, which the
+-- default tactic's search budget doesn't reach on its own.
+pub arith-ntt-loop-length-init {𝓁} : arith-ntt-loop-length-init-goal {𝓁}
+arith-ntt-loop-length-init known = grind (auto, with_powers, elements)
+
+pub arith-ntt-in_bounds-out-2 {𝓁} : arith-ntt-in_bounds-out-2-goal {𝓁}
+arith-ntt-in_bounds-out-2 known = grind (auto, with_powers, elements)
+
+pub arith-ntt-overflow_sub-out {𝓁} : arith-ntt-overflow_sub-out-goal {𝓁}
+arith-ntt-overflow_sub-out known = grind (auto, with_powers, elements)
+
+pub arith-ntt-overflow_add-out {𝓁} : arith-ntt-overflow_add-out-goal {𝓁}
+arith-ntt-overflow_add-out known = grind (auto, with_powers, elements)
+
+-- `(j + length) < 256`: `j < start + length` (standing), so it suffices
+-- `start + 2*length ≤ 256`; derived from the k-equation's exact-division
+-- witness (`k*(2*length) = 256+start+2*length`, so `256+start` is a
+-- multiple of `2*length`) together with `2^8 % 2^p ≡ 0` for `length =
+-- 2^p`, `p ≤ 7`.
+pub arith-ntt-in_bounds-out {𝓁} : arith-ntt-in_bounds-out-goal {𝓁}
+arith-ntt-in_bounds-out known = grind (auto, with_powers, two_pow_mod_256 known.loop-length.p (omega only known.loop-length.invariant.2))
+
+-- `start + 2*length ≤ 256` for the new `start`, same derivation as
+-- `in_bounds-out` just above.
+pub arith-ntt-loop-start-preserved {𝓁} : arith-ntt-loop-start-preserved-goal {𝓁}
+arith-ntt-loop-start-preserved known = grind (auto, with_powers, two_pow_mod_256 known.loop-length.p (omega only known.loop-length.invariant.2))
+
+pub arith-ntt-loop-length-preserved {𝓁} : arith-ntt-loop-length-preserved-goal {𝓁}
+arith-ntt-loop-length-preserved known =
+  (grind with_powers, grind with_powers, grind with_powers, grind with_powers,
+   grind (with_powers,
+          known.loop-start.invariant.4, known.loop-start.invariant.5,
+          two_pow_halved known.loop-length.p (grind with_powers)),
+   known.loop-start.invariant.6)
+
+pub arith-inv_ntt-loop-length-init {𝓁} : arith-inv_ntt-loop-length-init-goal {𝓁}
+arith-inv_ntt-loop-length-init known = grind (auto, with_powers, elements)
+
+pub arith-inv_ntt-overflow_add-out {𝓁} : arith-inv_ntt-overflow_add-out-goal {𝓁}
+arith-inv_ntt-overflow_add-out known = grind (auto, with_powers, elements)
+
+pub arith-inv_ntt-overflow_sub-out {𝓁} : arith-inv_ntt-overflow_sub-out-goal {𝓁}
+arith-inv_ntt-overflow_sub-out known = grind (auto, with_powers, elements)
+
+pub arith-inv_ntt-loop-length-preserved {𝓁} : arith-inv_ntt-loop-length-preserved-goal {𝓁}
+arith-inv_ntt-loop-length-preserved known = grind (auto, with_powers, elements)
+
+pub arith-inv_ntt-in_bounds-out-2 {𝓁} : arith-inv_ntt-in_bounds-out-2-goal {𝓁}
+arith-inv_ntt-in_bounds-out-2 known = grind (auto, with_powers, elements)
+
+-- The initial element-by-element copy loop's own maintenance step is now
+-- just `copy_i ≤ 256` (the EachItem [0,Q) tracking used to live here too,
+-- but it's no longer needed by anything downstream since the i64-rewrite
+-- of `ntt`/`inv_ntt`'s modq calls below made their overflow checks
+-- independent of the array's value range).
+pub arith-ntt-loop-copy_i-preserved {𝓁} : arith-ntt-loop-copy_i-preserved-goal {𝓁}
+arith-ntt-loop-copy_i-preserved known =
+  (grind with_powers,
+   λ idx v e lt.
+     elim (ℕ_discrete idx known.loop-copy_i.copy_i) [
+       | yes same ↦
+           let heq : v ≡ known.element-f.value =
+             just_written {𝓁} ℤ known.loop-copy_i.out known.loop-copy_i.copy_i known.element-f.value v
+               (subst (λ i. get_elem? (set known.loop-copy_i.out known.loop-copy_i.copy_i known.element-f.value) i ≡ Some v) same e)
+           in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) (known.requires known.loop-copy_i.copy_i known.element-f.value known.element-f.is)
+       | no differs ↦
+           known.loop-copy_i.invariant.1 idx v
+             (unwritten {𝓁} ℤ known.loop-copy_i.out known.loop-copy_i.copy_i known.element-f.value idx v e differs)
+             (omega only (lt, differs, known.copy_i.is))
+     ])
+
+pub arith-inv_ntt-loop-copy_i-preserved {𝓁} : arith-inv_ntt-loop-copy_i-preserved-goal {𝓁}
+arith-inv_ntt-loop-copy_i-preserved known =
+  (grind with_powers,
+   λ idx v e lt.
+     elim (ℕ_discrete idx known.loop-copy_i.copy_i) [
+       | yes same ↦
+           let heq : v ≡ known.element-ntt_f.value =
+             just_written {𝓁} ℤ known.loop-copy_i.out known.loop-copy_i.copy_i known.element-ntt_f.value v
+               (subst (λ i. get_elem? (set known.loop-copy_i.out known.loop-copy_i.copy_i known.element-ntt_f.value) i ≡ Some v) same e)
+           in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) (known.requires known.loop-copy_i.copy_i known.element-ntt_f.value known.element-ntt_f.is)
+       | no differs ↦
+           known.loop-copy_i.invariant.1 idx v
+             (unwritten {𝓁} ℤ known.loop-copy_i.out known.loop-copy_i.copy_i known.element-ntt_f.value idx v e differs)
+             (omega only (lt, differs, known.copy_i.is))
+     ])
+
+-- `inv_ntt`'s one remaining `prove!` (`start + length <= 256`, needed
+-- for the `out[j]`/`out[j+length]` accesses): the same `(k+1)*2*length
+-- + start = 512` equation `loop-start`'s own invariant carries.
+pub arith-inv_ntt-prove {𝓁} : arith-inv_ntt-prove-goal {𝓁}
+arith-inv_ntt-prove known = grind (auto, with_powers, elements)
+
+-- `compress`'s result is `r % 4096` (as an `i32`), so it is in `[0,4096)`
+-- regardless of `r` -- a plain property of `%`, not of `compress`'s own
+-- bound on `d`/`x`; `decompress`'s `requires` on its `y` is exactly this.
+pub arith-check_compress_decompress_range-decompress-y-requires {𝓁} : arith-check_compress_decompress_range-decompress-y-requires-goal {𝓁}
+arith-check_compress_decompress_range-decompress-y-requires known = grind with_powers
+
+-- Every element written so far stays in `[0,Q)`: the one just written
+-- (index `loop-i.i`) is `modq-out.result`, in range by `modq`'s own
+-- `ensures`; every other index is untouched by this `set`, so its
+-- value (and range, by the old invariant) carries over via `unwritten`.
+pub arith-sample_noise-loop-i-preserved {𝓁} : arith-sample_noise-loop-i-preserved-goal {𝓁}
+arith-sample_noise-loop-i-preserved known =
+  (grind, λ idx v e lt.
+    elim (ℕ_discrete idx known.loop-i.i) [
+      | yes same ↦
+          let heq : v ≡ known.modq-out.result =
+            just_written {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq-out.result v
+              (subst (λ i. get_elem? (set known.loop-i.out known.loop-i.i known.modq-out.result) i ≡ Some v) same e)
+          in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) known.modq-out.ensures.value
+      | no differs ↦ known.loop-i.invariant.1 idx v (unwritten {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq-out.result idx v e differs) (omega only (lt, differs, known.i.is))
+    ])
+
+-- At the end of the loop (`loop-i.i ≡ 256`, `args.out.new ≡ loop-i.out`
+-- by `end-out`), the invariant's per-element fact covers every valid
+-- index, since `get_elem?` only succeeds within the array's length.
+-- `ntt`'s innermost loop writes two indices per iteration (`j+length`
+-- then `j`), both via `modq64`, so the EachItem range fact survives a
+-- *double* `set`: case-split on which (if either) of the two indices
+-- `idx` is, same `just_written`/`unwritten` shape as `sample_noise`'s
+-- single write, applied twice.
+-- `decode`'s outer loop writes `f[i] = val % m` once per iteration,
+-- where `val ≥ 0` (from the inner loop's own invariant, at its exit)
+-- and `m` is either exactly `3329` or `2^d` (from the `if d == 12`
+-- split): either way `val % m` lands in `[0, m)`, which gives both the
+-- unconditional `< 4096` bound (`m ≤ 4096` always) and, when `d ≡ 12`,
+-- the tighter `< 3329` one (`m ≡ 3329` in that case).
+pub arith-decode-loop-i-preserved {𝓁} : arith-decode-loop-i-preserved-goal {𝓁}
+arith-decode-loop-i-preserved known =
+  (grind, λ idx v e lt.
+    elim (ℕ_discrete idx known.loop-i.i) [
+      | yes same ↦
+          let heq : v ≡ (known.loop-j.val %ℤ known.if-d-eq12.m) =
+            just_written {𝓁} ℤ known.loop-i.f known.loop-i.i (known.loop-j.val %ℤ known.if-d-eq12.m) v
+              (subst (λ i. get_elem? (set known.loop-i.f known.loop-i.i (known.loop-j.val %ℤ known.if-d-eq12.m)) i ≡ Some v) same e)
+          in
+          elim known.if-d-eq12.branch [
+            | inl way ↦
+                subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 4096) × (known.args.d ≡ 12 → x <ℤ pos 3329)) (sym heq)
+                  (grind (known.loop-j.invariant.1, way.m-is, known.loop-j-test.is))
+            | inr way ↦
+                subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 4096) × (known.args.d ≡ 12 → x <ℤ pos 3329)) (sym heq)
+                  (grind (with_powers, known.loop-j.invariant.1, way.m-is, way.m.is, way.if-d-eq12.is, known.loop-j-test.is, known.requires.1))
+          ]
+      | no differs ↦
+          known.loop-i.invariant.1 idx v
+            (unwritten {𝓁} ℤ known.loop-i.f known.loop-i.i (known.loop-j.val %ℤ known.if-d-eq12.m) idx v e differs)
+            (omega only (lt, differs, known.i.is))
+    ])
+
+-- `pke_enc`'s public-key-decode loop writes `sc.ntt_t[i]` via
+-- `decode(12, ...)`, whose own `ensures` gives the tight `< 3329`
+-- bound exactly when its own `d ≡ 12` -- true by construction at this
+-- call site (`refl`), so the implication applies unconditionally here.
+pub mlkem-pke_enc-loop-i-preserved {𝓁} : mlkem-pke_enc-loop-i-preserved-goal {𝓁}
+mlkem-pke_enc-loop-i-preserved known =
+  (grind, λ r row e lt.
+    elim (ℕ_discrete r known.loop-i.i) [
+      | yes same ↦
+          let heq : row ≡ known.borrow-decode.new =
+            just_written {𝓁} (List ℤ) known.loop-i.sc-ntt_t known.loop-i.i known.borrow-decode.new row
+              (subst (λ i. get_elem? (set known.loop-i.sc-ntt_t known.loop-i.i known.borrow-decode.new) i ≡ Some row) same e)
+          in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq)
+               (λ x v e2. let full = known.decode.ensures.value x v e2 in (full.0, full.2 (λ i. 12)))
+      | no differs ↦
+          known.loop-i.invariant.1 r row
+            (unwritten {𝓁} (List ℤ) known.loop-i.sc-ntt_t known.loop-i.i known.borrow-decode.new r row e differs)
+            (omega only (lt, differs, known.i.is))
+    ])
+
+-- `loop-j`'s matrix-sampling pattern, and the `loop-i-3`/`loop-i-4`
+-- (sample `y`, then `ntt` it) and `loop-i-5` (`padd`-write `u`)
+-- patterns, are the same shape as `pke_gen`'s own matrix-sampling and
+-- vector/NTT loops -- see `mlkem-pke_gen-loop-j-preserved` and
+-- `mlkem-pke_gen-loop-i-2/3-preserved` for the technique.
+pub mlkem-pke_enc-loop-j-preserved {𝓁} : mlkem-pke_enc-loop-j-preserved-goal {𝓁}
+mlkem-pke_enc-loop-j-preserved known =
+  (grind,
+   λ r c row col e1 e2 ltR ltC.
+     known.loop-j.invariant.1 r c row col
+       (unwritten {𝓁} (List (List ℤ)) known.loop-j.sc-ntt_a known.loop-i-2.i
+         (set known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new) r row e1
+         (omega only ltR))
+       e2 ltR ltC,
+   λ c irow col e1 e2 lt.
+     let heq-irow : irow ≡ set known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new =
+       just_written {𝓁} (List (List ℤ)) known.loop-j.sc-ntt_a known.loop-i-2.i
+         (set known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new) irow e1
+     in
+     let e2' : get_elem? (set known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new) c ≡ Some col =
+       subst (λ r. get_elem? r c ≡ Some col) heq-irow e2
+     in
+     elim (ℕ_discrete c known.loop-j.j) [
+       | yes same ↦
+           let heq-col : col ≡ known.borrow-sample_uniform.new =
+             just_written {𝓁} (List ℤ) known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new col
+               (subst (λ i. get_elem? (set known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new) i ≡ Some col) same e2')
+           in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq-col) known.sample_uniform.ensures.value
+       | no differs ↦
+           known.loop-j.invariant.2 c known.element-sc-ntt_a.value col known.element-sc-ntt_a.is
+             (unwritten {𝓁} (List ℤ) known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new c col e2' differs)
+             (omega only (lt, differs, known.j.is))
+     ])
+
+pub mlkem-pke_enc-loop-i-3-preserved {𝓁} : mlkem-pke_enc-loop-i-3-preserved-goal {𝓁}
+mlkem-pke_enc-loop-i-3-preserved known =
+  (grind,
+   λ r row e lt.
+     elim (ℕ_discrete r known.loop-i-3.i) [
+       | yes same ↦
+           let heq : row ≡ known.borrow-sample_noise.new =
+             just_written {𝓁} (List ℤ) known.loop-i-3.sc-y known.loop-i-3.i known.borrow-sample_noise.new row
+               (subst (λ i. get_elem? (set known.loop-i-3.sc-y known.loop-i-3.i known.borrow-sample_noise.new) i ≡ Some row) same e)
+           in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq) known.sample_noise.ensures.value
+       | no differs ↦
+           known.loop-i-3.invariant.1 r row
+             (unwritten {𝓁} (List ℤ) known.loop-i-3.sc-y known.loop-i-3.i known.borrow-sample_noise.new r row e differs) (omega only (lt, differs, known.i.is))
+     ])
+
+pub mlkem-pke_enc-loop-i-4-preserved {𝓁} : mlkem-pke_enc-loop-i-4-preserved-goal {𝓁}
+mlkem-pke_enc-loop-i-4-preserved known =
+  (grind,
+   λ r row e lt. known.loop-i-3.invariant.1 r row e (omega only (lt, known.loop-i-3-test.is)),
+   λ r row e lt.
+     elim (ℕ_discrete r known.loop-i-4.i) [
+       | yes same ↦
+           let heq : row ≡ known.borrow-ntt.new =
+             just_written {𝓁} (List ℤ) known.loop-i-4.sc-ntt_y known.loop-i-4.i known.borrow-ntt.new row
+               (subst (λ i. get_elem? (set known.loop-i-4.sc-ntt_y known.loop-i-4.i known.borrow-ntt.new) i ≡ Some row) same e)
+           in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq) known.ntt.ensures.value
+       | no differs ↦
+           known.loop-i-4.invariant.2 r row
+             (unwritten {𝓁} (List ℤ) known.loop-i-4.sc-ntt_y known.loop-i-4.i known.borrow-ntt.new r row e differs) (omega only (lt, differs, known.i.is))
+     ])
+
+pub mlkem-pke_enc-loop-i-5-preserved {𝓁} : mlkem-pke_enc-loop-i-5-preserved-goal {𝓁}
+mlkem-pke_enc-loop-i-5-preserved known =
+  (grind, λ r row e lt.
+    elim (ℕ_discrete r known.loop-i-5.i) [
+      | yes same ↦
+          let heq : row ≡ known.borrow-padd.new =
+            just_written {𝓁} (List ℤ) known.loop-i-5.sc-u known.loop-i-5.i known.borrow-padd.new row
+              (subst (λ i. get_elem? (set known.loop-i-5.sc-u known.loop-i-5.i known.borrow-padd.new) i ≡ Some row) same e)
+          in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq) known.padd.ensures.value
+      | no differs ↦
+          known.loop-i-5.invariant.1 r row
+            (unwritten {𝓁} (List ℤ) known.loop-i-5.sc-u known.loop-i-5.i known.borrow-padd.new r row e differs) (omega only (lt, differs, known.i.is))
+    ])
+
+-- `loop-i-6` (decompress `mu`) overwrites `sc.mu[i]` in place each
+-- iteration; the "untouched positions (`x ≥ i`) still hold the
+-- original `decode`-output value, in range" conjunct only ever needs
+-- the `unwritten` case on `i += 1` (`x ≥ i_new ⟹ x ≠ i_old`, no
+-- case split needed at all). `sc.u`'s carried-forward fact is simply
+-- unaffected by this loop and passes through unchanged.
+pub mlkem-pke_enc-loop-i-6-preserved {𝓁} : mlkem-pke_enc-loop-i-6-preserved-goal {𝓁}
+mlkem-pke_enc-loop-i-6-preserved known =
+  (known.loop-i-6.invariant.0,
+   λ x v e lt.
+     known.loop-i-6.invariant.1 x v
+       (unwritten {𝓁} ℤ known.loop-i-6.sc-mu known.loop-i-6.i known.decompress-mu.result x v e
+         (omega only (lt, known.i.is)))
+       (omega only (lt, known.i.is)))
+
+-- `pke_dec`'s decompress-`u` loops: `loop-i`/`loop-j` are the same
+-- shape as `pke_gen`'s matrix-sampling loops, but the inner write is a
+-- single `decompress` call (its own scalar `ensures`) instead of a
+-- whole-row `sample_uniform`.
+pub mlkem-pke_dec-loop-i-preserved {𝓁} : mlkem-pke_dec-loop-i-preserved-goal {𝓁}
+mlkem-pke_dec-loop-i-preserved known =
+  (grind,
+   λ r row e lt.
+     elim (ℕ_discrete r known.loop-i.i) [
+       | yes same ↦
+           λ x v e2.
+             known.loop-j.invariant.2 x row
+               (subst (λ rr. get_elem? known.loop-j.sc-u rr ≡ Some row) same e)
+               (grind (elements, e2, known.ranges.sc-u-items-length, known.loop-j-test.is)) v e2
+       | no differs ↦
+           known.loop-j.invariant.1 r row e (omega only (lt, differs, known.i.is))
+     ])
+
+pub mlkem-pke_dec-loop-j-preserved {𝓁} : mlkem-pke_dec-loop-j-preserved-goal {𝓁}
+mlkem-pke_dec-loop-j-preserved known =
+  (grind,
+   λ r row e lt.
+     known.loop-j.invariant.1 r row
+       (unwritten {𝓁} (List ℤ) known.loop-j.sc-u known.loop-i.i
+         (set known.element-sc-u.value known.loop-j.j known.decompress-u.result) r row e (omega only lt))
+       lt,
+   λ c irow e lt.
+     let heq-irow : irow ≡ set known.element-sc-u.value known.loop-j.j known.decompress-u.result =
+       just_written {𝓁} (List ℤ) known.loop-j.sc-u known.loop-i.i
+         (set known.element-sc-u.value known.loop-j.j known.decompress-u.result) irow e
+     in
+     elim (ℕ_discrete c known.loop-j.j) [
+       | yes same ↦
+           λ v e2.
+             let heq-v : v ≡ known.decompress-u.result =
+               just_written {𝓁} ℤ known.element-sc-u.value known.loop-j.j known.decompress-u.result v
+                 (subst (λ i. get_elem? (set known.element-sc-u.value known.loop-j.j known.decompress-u.result) i ≡ Some v) same
+                   (subst (λ r. get_elem? r c ≡ Some v) heq-irow e2))
+             in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq-v) known.decompress-u.ensures.value
+       | no differs ↦
+           λ v e2.
+             known.loop-j.invariant.2 c known.element-sc-u.value known.element-sc-u.is (omega only (lt, differs, known.j.is)) v
+               (unwritten {𝓁} ℤ known.element-sc-u.value known.loop-j.j known.decompress-u.result c v
+                 (subst (λ r. get_elem? r c ≡ Some v) heq-irow e2) differs)
+     ])
+
+-- `loop-i-3` (decode secret key into `sc.ntt_s` via `decode(12, ...)`,
+-- same tight-bound reasoning as `pke_enc`'s `loop-i`) and `loop-i-4`
+-- (carry `sc.u`'s now-complete fact forward unconditionally bound by
+-- `p.k`, build `sc.u_hat` via `ntt`, same shape as `pke_gen`'s
+-- `loop-i-3`).
+pub mlkem-pke_dec-loop-i-3-preserved {𝓁} : mlkem-pke_dec-loop-i-3-preserved-goal {𝓁}
+mlkem-pke_dec-loop-i-3-preserved known =
+  (grind, λ r row e lt.
+    elim (ℕ_discrete r known.loop-i-3.i) [
+      | yes same ↦
+          let heq : row ≡ known.borrow-decode-5.new =
+            just_written {𝓁} (List ℤ) known.loop-i-3.sc-ntt_s known.loop-i-3.i known.borrow-decode-5.new row
+              (subst (λ i. get_elem? (set known.loop-i-3.sc-ntt_s known.loop-i-3.i known.borrow-decode-5.new) i ≡ Some row) same e)
+          in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq)
+               (λ x v e2. let full = known.decode-3.ensures.value x v e2 in (full.0, full.2 (λ i. 12)))
+      | no differs ↦
+          known.loop-i-3.invariant.1 r row
+            (unwritten {𝓁} (List ℤ) known.loop-i-3.sc-ntt_s known.loop-i-3.i known.borrow-decode-5.new r row e differs)
+            (omega only (lt, differs, known.i.is))
+    ])
+
+pub mlkem-pke_dec-loop-i-4-preserved {𝓁} : mlkem-pke_dec-loop-i-4-preserved-goal {𝓁}
+mlkem-pke_dec-loop-i-4-preserved known =
+  (grind,
+   λ r row e lt. known.loop-i.invariant.1 r row e (omega only (lt, known.loop-i-test.is)),
+   λ r row e lt.
+     elim (ℕ_discrete r known.loop-i-4.i) [
+       | yes same ↦
+           let heq : row ≡ known.borrow-ntt.new =
+             just_written {𝓁} (List ℤ) known.loop-i-4.sc-u_hat known.loop-i-4.i known.borrow-ntt.new row
+               (subst (λ i. get_elem? (set known.loop-i-4.sc-u_hat known.loop-i-4.i known.borrow-ntt.new) i ≡ Some row) same e)
+           in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq) known.ntt.ensures.value
+       | no differs ↦
+           known.loop-i-4.invariant.2 r row
+             (unwritten {𝓁} (List ℤ) known.loop-i-4.sc-u_hat known.loop-i-4.i known.borrow-ntt.new r row e differs) (omega only (lt, differs, known.i.is))
+     ])
+
+pub arith-decode-returns {𝓁} : arith-decode-returns-goal {𝓁}
+arith-decode-returns known =
+  λ idx v e.
+    known.loop-i.invariant.1 idx v
+      (subst (λ l. get_elem? l idx ≡ Some v) known.end-f e)
+      (grind (elements, e, known.ranges.f-length, known.loop-i-test.is))
+
+-- `k ≥ 1` (`known.requires.0`) means `loop-j`'s exit (`j ≡ k`) always
+-- has `1 ≤ j`, so its own invariant's "once `j ≥ 1`, `sc.acc` is in
+-- range" fact applies directly to the row `out[i]` just picked up.
+pub arith-mat_vec-loop-i-preserved {𝓁} : arith-mat_vec-loop-i-preserved-goal {𝓁}
+arith-mat_vec-loop-i-preserved known =
+  (grind, λ r row e lt.
+    elim (ℕ_discrete r known.loop-i.i) [
+      | yes same ↦
+          let heq : row ≡ known.loop-j.sc-acc =
+            just_written {𝓁} (List ℤ) known.loop-i.out known.loop-i.i known.loop-j.sc-acc row
+              (subst (λ i. get_elem? (set known.loop-i.out known.loop-i.i known.loop-j.sc-acc) i ≡ Some row) same e)
+          in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq)
+               (known.loop-j.invariant.1 (omega only (known.loop-j-test.is, known.requires.0)))
+      | no differs ↦
+          known.loop-i.invariant.1 r row
+            (unwritten {𝓁} (List ℤ) known.loop-i.out known.loop-i.i known.loop-j.sc-acc r row e differs)
+            (omega only (lt, differs, known.i.is))
+    ])
+
+pub arith-mat_vec-returns {𝓁} : arith-mat_vec-returns-goal {𝓁}
+arith-mat_vec-returns known =
+  λ idx row e lt.
+    known.loop-i.invariant.1 idx row
+      (subst (λ l. get_elem? l idx ≡ Some row) known.end-out e)
+      (omega only (lt, known.loop-i-test.is))
+
+pub arith-padd-loop-i-preserved {𝓁} : arith-padd-loop-i-preserved-goal {𝓁}
+arith-padd-loop-i-preserved known =
+  (grind, λ idx v e lt.
+    elim (ℕ_discrete idx known.loop-i.i) [
+      | yes same ↦
+          let heq : v ≡ known.modq64-out.result =
+            just_written {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq64-out.result v
+              (subst (λ i. get_elem? (set known.loop-i.out known.loop-i.i known.modq64-out.result) i ≡ Some v) same e)
+          in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) known.modq64-out.ensures.value
+      | no differs ↦ known.loop-i.invariant.1 idx v (unwritten {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq64-out.result idx v e differs) (omega only (lt, differs, known.i.is))
+    ])
+
+pub arith-padd-returns {𝓁} : arith-padd-returns-goal {𝓁}
+arith-padd-returns known =
+  λ idx v e.
+    known.loop-i.invariant.1 idx v
+      (subst (λ l. get_elem? l idx ≡ Some v) known.end-out e)
+      (grind (elements, e, known.ranges.out-length, known.loop-i-test.is))
+
+pub arith-psub-loop-i-preserved {𝓁} : arith-psub-loop-i-preserved-goal {𝓁}
+arith-psub-loop-i-preserved known =
+  (grind, λ idx v e lt.
+    elim (ℕ_discrete idx known.loop-i.i) [
+      | yes same ↦
+          let heq : v ≡ known.modq64-out.result =
+            just_written {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq64-out.result v
+              (subst (λ i. get_elem? (set known.loop-i.out known.loop-i.i known.modq64-out.result) i ≡ Some v) same e)
+          in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) known.modq64-out.ensures.value
+      | no differs ↦ known.loop-i.invariant.1 idx v (unwritten {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq64-out.result idx v e differs) (omega only (lt, differs, known.i.is))
+    ])
+
+pub arith-psub-returns {𝓁} : arith-psub-returns-goal {𝓁}
+arith-psub-returns known =
+  λ idx v e.
+    known.loop-i.invariant.1 idx v
+      (subst (λ l. get_elem? l idx ≡ Some v) known.end-out e)
+      (grind (elements, e, known.ranges.out-length, known.loop-i-test.is))
+
+pub arith-ntt-loop-j-preserved {𝓁} : arith-ntt-loop-j-preserved-goal {𝓁}
+arith-ntt-loop-j-preserved known =
+  (grind with_powers, grind with_powers, grind with_powers, grind with_powers, grind with_powers, grind with_powers,
+   λ idx v e.
+     elim (ℕ_discrete idx known.loop-j.j) [
+       | yes same ↦
+           let heq : v ≡ known.modq64-out-2.result =
+             just_written {𝓁} ℤ (set known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result) known.loop-j.j known.modq64-out-2.result v
+               (subst (λ i. get_elem? (set (set known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result) known.loop-j.j known.modq64-out-2.result) i ≡ Some v) same e)
+           in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) known.modq64-out-2.ensures.value
+       | no differs ↦
+           let e1 : get_elem? (set known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result) idx ≡ Some v =
+             unwritten {𝓁} ℤ (set known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result) known.loop-j.j known.modq64-out-2.result idx v e differs
+           in elim (ℕ_discrete idx (known.loop-j.j + known.loop-length.length)) [
+                | yes same2 ↦
+                    let heq2 : v ≡ known.modq64-out.result =
+                      just_written {𝓁} ℤ known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result v
+                        (subst (λ i. get_elem? (set known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result) i ≡ Some v) same2 e1)
+                    in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq2) known.modq64-out.ensures.value
+                | no differs2 ↦
+                    known.loop-j.invariant.6 idx v
+                      (unwritten {𝓁} ℤ known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result idx v e1 differs2)
+              ]
+     ])
+
+-- `inv_ntt`'s innermost loop, mirror of `ntt`'s but writing `out[j]`
+-- first (via `modq64-out`) then `out[j+length]` (via `modq64-out-2`).
+pub arith-inv_ntt-loop-j-preserved {𝓁} : arith-inv_ntt-loop-j-preserved-goal {𝓁}
+arith-inv_ntt-loop-j-preserved known =
+  (grind with_powers, grind with_powers, grind with_powers, grind with_powers, grind with_powers, grind with_powers,
+   λ idx v e.
+     elim (ℕ_discrete idx (known.loop-j.j + known.loop-length.length)) [
+       | yes same ↦
+           let heq : v ≡ known.modq64-out-2.result =
+             just_written {𝓁} ℤ (set known.loop-j.out known.loop-j.j known.modq64-out.result) (known.loop-j.j + known.loop-length.length) known.modq64-out-2.result v
+               (subst (λ i. get_elem? (set (set known.loop-j.out known.loop-j.j known.modq64-out.result) (known.loop-j.j + known.loop-length.length) known.modq64-out-2.result) i ≡ Some v) same e)
+           in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) known.modq64-out-2.ensures.value
+       | no differs ↦
+           let e1 : get_elem? (set known.loop-j.out known.loop-j.j known.modq64-out.result) idx ≡ Some v =
+             unwritten {𝓁} ℤ (set known.loop-j.out known.loop-j.j known.modq64-out.result) (known.loop-j.j + known.loop-length.length) known.modq64-out-2.result idx v e differs
+           in elim (ℕ_discrete idx known.loop-j.j) [
+                | yes same2 ↦
+                    let heq2 : v ≡ known.modq64-out.result =
+                      just_written {𝓁} ℤ known.loop-j.out known.loop-j.j known.modq64-out.result v
+                        (subst (λ i. get_elem? (set known.loop-j.out known.loop-j.j known.modq64-out.result) i ≡ Some v) same2 e1)
+                    in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq2) known.modq64-out.ensures.value
+                | no differs2 ↦
+                    known.loop-j.invariant.6 idx v
+                      (unwritten {𝓁} ℤ known.loop-j.out known.loop-j.j known.modq64-out.result idx v e1 differs2)
+              ]
+     ])
+
+-- `inv_ntt`'s final normalization pass: same single-write shape as
+-- `sample_noise`'s, but the invariant is the unrestricted (global)
+-- EachItem fact, not one bounded by `now.i` -- every index not yet
+-- visited already carries an in-range value inherited from the
+-- preceding `length`/`start`/`j` loops' own (global) invariant.
+pub arith-inv_ntt-loop-i-preserved {𝓁} : arith-inv_ntt-loop-i-preserved-goal {𝓁}
+arith-inv_ntt-loop-i-preserved known =
+  (grind with_powers,
+   λ idx v e.
+     elim (ℕ_discrete idx known.loop-i.i) [
+       | yes same ↦
+           let heq : v ≡ known.modq64-out-3.result =
+             just_written {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq64-out-3.result v
+               (subst (λ i. get_elem? (set known.loop-i.out known.loop-i.i known.modq64-out-3.result) i ≡ Some v) same e)
+           in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) known.modq64-out-3.ensures.value
+       | no differs ↦
+           known.loop-i.invariant.1 idx v
+             (unwritten {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq64-out-3.result idx v e differs)
+     ])
+
+-- `sample_uniform`'s rejection loop writes 0, 1, or 2 indices per
+-- iteration (`out[count]=d1` iff `d1<Q`, then `out[(maybe-updated)
+-- count]=d2` iff `d2<Q` and there's still room) -- a double binary
+-- branch rather than an unconditional write, so the EachItem fact's
+-- preserved step case-splits on both `if-d1-lt.branch` and
+-- `after-if-d2-lt.branch` (2x2 = 4 leaves) before falling back to the
+-- same just_written/unwritten shape used everywhere else in this file.
+pub sample_uniform-sample_uniform-loop-count-preserved {𝓁} : sample_uniform-sample_uniform-loop-count-preserved-goal {𝓁}
+sample_uniform-sample_uniform-loop-count-preserved known =
+  (grind, grind,
+   λ idx v e lt.
+     elim known.after-if-d2-lt.branch [
+       | inl way2 ↦
+           elim (ℕ_discrete idx known.if-d1-lt.count) [
+             | yes same ↦
+                 let heq : v ≡ known.d2.result =
+                   just_written {𝓁} ℤ known.if-d1-lt.out known.if-d1-lt.count known.d2.result v
+                     (subst (λ i. get_elem? (set known.if-d1-lt.out known.if-d1-lt.count known.d2.result) i ≡ Some v) same
+                       (subst (λ o. get_elem? o idx ≡ Some v) way2.out-is e))
+                 in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) (grind (way2.if-d2-lt.is, known.ranges-buf-2.value, known.ranges-buf-3.value))
+             | no differs ↦
+                 let e1 : get_elem? known.if-d1-lt.out idx ≡ Some v =
+                   unwritten {𝓁} ℤ known.if-d1-lt.out known.if-d1-lt.count known.d2.result idx v
+                     (subst (λ o. get_elem? o idx ≡ Some v) way2.out-is e) differs
+                 in elim known.if-d1-lt.branch [
+                      | inl way1 ↦
+                          elim (ℕ_discrete idx known.loop-count.count) [
+                            | yes same2 ↦
+                                let heq2 : v ≡ known.d1.result =
+                                  just_written {𝓁} ℤ known.loop-count.out known.loop-count.count known.d1.result v
+                                    (subst (λ i. get_elem? (set known.loop-count.out known.loop-count.count known.d1.result) i ≡ Some v) same2
+                                      (subst (λ o. get_elem? o idx ≡ Some v) way1.out-is e1))
+                                in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq2) (grind (way1.if-d1-lt.is))
+                            | no differs2 ↦
+                                known.loop-count.invariant.2 idx v
+                                  (unwritten {𝓁} ℤ known.loop-count.out known.loop-count.count known.d1.result idx v
+                                    (subst (λ o. get_elem? o idx ≡ Some v) way1.out-is e1) differs2)
+                                  (omega only (lt, differs, differs2, way1.count-is, way1.count.is, way2.count-is, way2.count.is))
+                          ]
+                      | inr way1 ↦
+                          known.loop-count.invariant.2 idx v
+                            (subst (λ o. get_elem? o idx ≡ Some v) way1.out-is e1)
+                            (omega only (lt, differs, way1.count-is, way2.count-is, way2.count.is))
+                    ]
+           ]
+       | inr way2 ↦
+           elim known.if-d1-lt.branch [
+             | inl way1 ↦
+                 elim (ℕ_discrete idx known.loop-count.count) [
+                   | yes same ↦
+                       let heq : v ≡ known.d1.result =
+                         just_written {𝓁} ℤ known.loop-count.out known.loop-count.count known.d1.result v
+                           (subst (λ i. get_elem? (set known.loop-count.out known.loop-count.count known.d1.result) i ≡ Some v) same
+                             (subst (λ o. get_elem? o idx ≡ Some v) way1.out-is (subst (λ o. get_elem? o idx ≡ Some v) way2.out-is e)))
+                       in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) (grind (way1.if-d1-lt.is))
+                   | no differs ↦
+                       known.loop-count.invariant.2 idx v
+                         (unwritten {𝓁} ℤ known.loop-count.out known.loop-count.count known.d1.result idx v
+                           (subst (λ o. get_elem? o idx ≡ Some v) way1.out-is (subst (λ o. get_elem? o idx ≡ Some v) way2.out-is e)) differs)
+                         (omega only (lt, differs, way1.count-is, way1.count.is, way2.count-is))
+                 ]
+             | inr way1 ↦
+                 known.loop-count.invariant.2 idx v
+                   (subst (λ o. get_elem? o idx ≡ Some v) way1.out-is (subst (λ o. get_elem? o idx ≡ Some v) way2.out-is e))
+                   (omega only (lt, way1.count-is, way2.count-is))
+           ]
+     ])
+
+pub sample_uniform-sample_uniform-returns {𝓁} : sample_uniform-sample_uniform-returns-goal {𝓁}
+sample_uniform-sample_uniform-returns known =
+  λ idx v e.
+    known.loop-count.invariant.2 idx v
+      (subst (λ l. get_elem? l idx ≡ Some v) known.end-out e)
+      (grind (elements, e, known.ranges.out-length, known.loop-count-test.is))
+
+-- `pke_gen`'s "sample matrix A" loops: `loop-i`'s own "all rows < i done"
+-- fact, on the `i += 1` transition, splits on whether a queried row `r`
+-- is one of the already-complete ones (`r < loop-i.i`, use the old
+-- fact) or the row `loop-j` just finished (`r ≡ loop-i.i`, use
+-- `loop-j`'s "row i, all cols < j done" fact at its own exit, where
+-- `j` has reached `p.k`).
+pub mlkem-pke_gen-loop-i-preserved {𝓁} : mlkem-pke_gen-loop-i-preserved-goal {𝓁}
+mlkem-pke_gen-loop-i-preserved known =
+  (grind,
+   λ r c row col e1 e2 ltR ltC.
+     elim (ℕ_discrete r known.loop-i.i) [
+       | yes same ↦
+           known.loop-j.invariant.2 c row col
+             (subst (λ x. get_elem? known.loop-j.sc-ntt_a x ≡ Some row) same e1) e2
+             (omega only (known.loop-j-test.is, ltC))
+       | no differs ↦
+           known.loop-j.invariant.1 r c row col e1 e2 (omega only (ltR, differs, known.i.is)) ltC
+     ])
+
+-- `loop-j`'s own "row i, cols < j done" fact, on `j += 1`: the queried
+-- col `c` is either one of the already-complete ones (`c < loop-j.j`)
+-- or the one `sample_uniform` just wrote (`c ≡ loop-j.j`), whose range
+-- now comes straight from its own `ensures` instead of a `just_written`
+-- rewrite, since `sc.ntt_a[i][j]` is written via a borrow, not a `set`
+-- on a flat array.
+pub mlkem-pke_gen-loop-j-preserved {𝓁} : mlkem-pke_gen-loop-j-preserved-goal {𝓁}
+mlkem-pke_gen-loop-j-preserved known =
+  (grind,
+   λ r c row col e1 e2 ltR ltC.
+     known.loop-j.invariant.1 r c row col
+       (unwritten {𝓁} (List (List ℤ)) known.loop-j.sc-ntt_a known.loop-i.i
+         (set known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new) r row e1
+         (omega only ltR))
+       e2 ltR ltC,
+   λ c irow col e1 e2 lt.
+     let heq-irow : irow ≡ set known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new =
+       just_written {𝓁} (List (List ℤ)) known.loop-j.sc-ntt_a known.loop-i.i
+         (set known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new) irow e1
+     in
+     let e2' : get_elem? (set known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new) c ≡ Some col =
+       subst (λ r. get_elem? r c ≡ Some col) heq-irow e2
+     in
+     elim (ℕ_discrete c known.loop-j.j) [
+       | yes same ↦
+           let heq-col : col ≡ known.borrow-sample_uniform.new =
+             just_written {𝓁} (List ℤ) known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new col
+               (subst (λ i. get_elem? (set known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new) i ≡ Some col) same e2')
+           in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq-col) known.sample_uniform.ensures.value
+       | no differs ↦
+           known.loop-j.invariant.2 c known.element-sc-ntt_a.value col known.element-sc-ntt_a.is
+             (unwritten {𝓁} (List ℤ) known.element-sc-ntt_a.value known.loop-j.j known.borrow-sample_uniform.new c col e2' differs)
+             (omega only (lt, differs, known.j.is))
+     ])
+
+pub mlkem-pke_gen-loop-i-2-preserved {𝓁} : mlkem-pke_gen-loop-i-2-preserved-goal {𝓁}
+mlkem-pke_gen-loop-i-2-preserved known =
+  (grind,
+   λ r row e lt.
+     elim (ℕ_discrete r known.loop-i-2.i) [
+       | yes same ↦
+           let heq : row ≡ known.borrow-sample_noise.new =
+             just_written {𝓁} (List ℤ) known.loop-i-2.sc-s known.loop-i-2.i known.borrow-sample_noise.new row
+               (subst (λ i. get_elem? (set known.loop-i-2.sc-s known.loop-i-2.i known.borrow-sample_noise.new) i ≡ Some row) same e)
+           in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq) known.sample_noise.ensures.value
+       | no differs ↦
+           known.loop-i-2.invariant.1 r row
+             (unwritten {𝓁} (List ℤ) known.loop-i-2.sc-s known.loop-i-2.i known.borrow-sample_noise.new r row e differs) (omega only (lt, differs, known.i.is))
+     ],
+   λ r row e lt.
+     elim (ℕ_discrete r known.loop-i-2.i) [
+       | yes same ↦
+           let heq : row ≡ known.borrow-sample_noise-3.new =
+             just_written {𝓁} (List ℤ) known.loop-i-2.sc-e known.loop-i-2.i known.borrow-sample_noise-3.new row
+               (subst (λ i. get_elem? (set known.loop-i-2.sc-e known.loop-i-2.i known.borrow-sample_noise-3.new) i ≡ Some row) same e)
+           in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq) known.sample_noise-2.ensures.value
+       | no differs ↦
+           known.loop-i-2.invariant.2 r row
+             (unwritten {𝓁} (List ℤ) known.loop-i-2.sc-e known.loop-i-2.i known.borrow-sample_noise-3.new r row e differs) (omega only (lt, differs, known.i.is))
+     ])
+
+pub mlkem-pke_gen-loop-i-3-init {𝓁} : mlkem-pke_gen-loop-i-3-init-goal {𝓁}
+mlkem-pke_gen-loop-i-3-init known =
+  (grind,
+   λ r row e lt. known.loop-i-2.invariant.1 r row e (omega only (lt, known.loop-i-2-test.is)),
+   λ r row e lt. known.loop-i-2.invariant.2 r row e (omega only (lt, known.loop-i-2-test.is)),
+   λ r row e lt. elim lt [ ],
+   λ r row e lt. elim lt [ ])
+
+pub mlkem-pke_gen-loop-i-3-preserved {𝓁} : mlkem-pke_gen-loop-i-3-preserved-goal {𝓁}
+mlkem-pke_gen-loop-i-3-preserved known =
+  (grind, grind, grind,
+   λ r row e lt.
+     elim (ℕ_discrete r known.loop-i-3.i) [
+       | yes same ↦
+           let heq : row ≡ known.borrow-ntt.new =
+             just_written {𝓁} (List ℤ) known.loop-i-3.sc-ntt_s known.loop-i-3.i known.borrow-ntt.new row
+               (subst (λ i. get_elem? (set known.loop-i-3.sc-ntt_s known.loop-i-3.i known.borrow-ntt.new) i ≡ Some row) same e)
+           in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq) known.ntt.ensures.value
+       | no differs ↦
+           known.loop-i-3.invariant.3 r row
+             (unwritten {𝓁} (List ℤ) known.loop-i-3.sc-ntt_s known.loop-i-3.i known.borrow-ntt.new r row e differs) (omega only (lt, differs, known.i.is))
+     ],
+   λ r row e lt.
+     elim (ℕ_discrete r known.loop-i-3.i) [
+       | yes same ↦
+           let heq : row ≡ known.borrow-ntt-2.new =
+             just_written {𝓁} (List ℤ) known.loop-i-3.sc-ntt_e known.loop-i-3.i known.borrow-ntt-2.new row
+               (subst (λ i. get_elem? (set known.loop-i-3.sc-ntt_e known.loop-i-3.i known.borrow-ntt-2.new) i ≡ Some row) same e)
+           in subst (λ l. (x : ℕ) (v : ℤ) → get_elem? l x ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos 3329)) (sym heq) known.ntt-2.ensures.value
+       | no differs ↦
+           known.loop-i-3.invariant.4 r row
+             (unwritten {𝓁} (List ℤ) known.loop-i-3.sc-ntt_e known.loop-i-3.i known.borrow-ntt-2.new r row e differs) (omega only (lt, differs, known.i.is))
+     ])
+
+pub arith-sample_noise-returns {𝓁} : arith-sample_noise-returns-goal {𝓁}
+arith-sample_noise-returns known =
+  λ idx v e.
+    known.loop-i.invariant.1 idx v
+      (subst (λ l. get_elem? l idx ≡ Some v) known.end-out e)
+      (grind (elements, e, known.ranges.out-length, known.loop-i-test.is))
