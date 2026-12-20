@@ -62,9 +62,11 @@ jobs:
 
       - name: Install bazelisk
         run: |
-          curl -fsSL -o /usr/local/bin/bazel \
+          mkdir -p "${RUNNER_TEMP}/bin"
+          curl -fsSL -o "${RUNNER_TEMP}/bin/bazel" \
             "https://github.com/bazelbuild/bazelisk/releases/download/${BAZELISK_VERSION}/bazelisk-linux-amd64"
-          chmod +x /usr/local/bin/bazel
+          chmod +x "${RUNNER_TEMP}/bin/bazel"
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
 
       - name: Cache the bootstrapped Rattle compiler
         id: rattle-cache
