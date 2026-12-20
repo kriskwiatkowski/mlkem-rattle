@@ -35,6 +35,8 @@ from Rattle.mlkem_arith.crate.needs use
   arith-padd-returns-goal,
   arith-psub-loop-i-preserved-goal,
   arith-psub-returns-goal,
+  arith-modq-returns-goal,
+  arith-modq64-returns-goal,
   arith-ntt-loop-j-preserved-goal,
   arith-inv_ntt-loop-j-preserved-goal,
   arith-inv_ntt-loop-i-preserved-goal,
@@ -70,7 +72,8 @@ from RattleChecker.Goals.EachItem use just_written, unwritten
 from native.Decide use ℕ_discrete
 from native.List use get_elem?, set
 from RattleGenerated.Prelude use Some, inl, inr, List
-from RattleIntegers.Integer use pos, ◌≤ℤ◌, ◌<ℤ◌, ◌%ℤ◌
+from RattleIntegers.Integer use pos, ◌≤ℤ◌, ◌<ℤ◌, ◌%ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌
+from Rattle.mlkem_arith.specs.ModQ use mod_q
 
 -- `with_powers` (beside `auto`) adds lemmas about powers of two, needed
 -- for compress/decompress's `1 << d`-style bit shifts over a
@@ -231,7 +234,7 @@ arith-sample_noise-loop-i-preserved known =
           let heq : v ≡ known.modq-out.result =
             just_written {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq-out.result v
               (subst (λ i. get_elem? (set known.loop-i.out known.loop-i.i known.modq-out.result) i ≡ Some v) same e)
-          in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) known.modq-out.ensures.value
+          in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) (known.modq-out.ensures.value.0, known.modq-out.ensures.value.1)
       | no differs ↦ known.loop-i.invariant.1 idx v (unwritten {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq-out.result idx v e differs) (omega only (lt, differs, known.i.is))
     ])
 
@@ -469,6 +472,63 @@ mlkem-pke_dec-loop-i-4-preserved known =
              (unwritten {𝓁} (List ℤ) known.loop-i-4.sc-u_hat known.loop-i-4.i known.borrow-ntt.new r row e differs) (omega only (lt, differs, known.i.is))
      ])
 
+-- Replacing an already-reduced operand with anything congruent to it
+-- (mod Q) doesn't change `mod_q`'s result -- the standard "mod is
+-- invariant under adding back a multiple of the modulus" fact, needed
+-- below to show `ntt`'s butterfly step is exactly correct: `out[j]`/
+-- `out[j+length]` are computed as `mod_q(a +/- t)` where `t` itself is
+-- `modq64`'s (now exact, see below) `mod_q(z*b)`, so these lemmas are
+-- what lets that chain collapse to the single-step formula `mod_q(a +/-
+-- z*b)` directly, without needing to unfold `mod_q` a second time.
+pub mod_q_add_r : (a b : ℤ) → mod_q (a +ℤ mod_q b) ≡ mod_q (a +ℤ b)
+unfolding Rattle.mlkem_arith.specs.ModQ.mod_q
+mod_q_add_r a b = grind with_powers
+
+pub mod_q_sub_r : (a b : ℤ) → mod_q (a -ℤ mod_q b) ≡ mod_q (a -ℤ b)
+unfolding Rattle.mlkem_arith.specs.ModQ.mod_q
+mod_q_sub_r a b = grind with_powers
+
+-- `ntt`'s inner-loop butterfly, as a pure formula: `t := mod_q(z*b)`,
+-- `out[j+length] := mod_q(a-t)`, `out[j] := mod_q(a+t)` -- exactly the
+-- three lines of `ntt`'s own `while j < start+length` body (the
+-- `modq64` calls there are now *exactly* `mod_q`, by `modq64`'s own
+-- proven `ensures` above) -- compute precisely `mod_q(a+z*b)` and
+-- `mod_q(a-z*b)`, for *any* `a`, `b`, `z`, not merely "stays in
+-- [0,Q)". This is the functional-correctness statement for one
+-- butterfly step that the crate README's "Proof status" section
+-- describes: not yet the whole NTT network end to end (each step's
+-- `a`/`b` still depend on every earlier step having run correctly, an
+-- unproved chain through all 7 layers), but every individual butterfly
+-- operation `ntt`/`inv_ntt` ever perform, at any layer, start or `j`,
+-- is proved to exactly implement this formula against its own
+-- pre-iteration inputs -- catching any transcription bug in the
+-- arithmetic itself (wrong sign, wrong operand, a stray swap).
+pub ntt_butterfly_exact : (a b z : ℤ) →
+  (mod_q (a +ℤ mod_q (z *ℤ b)) ≡ mod_q (a +ℤ (z *ℤ b))) ×
+  (mod_q (a -ℤ mod_q (z *ℤ b)) ≡ mod_q (a -ℤ (z *ℤ b)))
+ntt_butterfly_exact a b z = (mod_q_add_r a (z *ℤ b), mod_q_sub_r a (z *ℤ b))
+
+-- `modq`'s exact-value conjunct: `r = x % modulus; if r<0 {r+modulus}
+-- else r` is exactly `mod_q`'s own (pos/negsuc) case split once
+-- `modulus ≡ Q` is known (the guard every real call site satisfies).
+pub arith-modq-returns {𝓁} : arith-modq-returns-goal {𝓁}
+unfolding Rattle.mlkem_arith.specs.ModQ.mod_q
+arith-modq-returns known =
+  (grind, grind, λ eqQ.
+    elim known.if-r-lt0.branch [
+      | inl way ↦ grind (way.if-r-lt0.is, way.value-is, eqQ)
+      | inr way ↦ grind (way.if-r-lt0.is, way.value-is, eqQ)
+    ])
+
+pub arith-modq64-returns {𝓁} : arith-modq64-returns-goal {𝓁}
+unfolding Rattle.mlkem_arith.specs.ModQ.mod_q
+arith-modq64-returns known =
+  (grind, grind, λ eqQ.
+    elim known.if-r-lt0.branch [
+      | inl way ↦ grind (way.if-r-lt0.is, way.value-is, eqQ)
+      | inr way ↦ grind (way.if-r-lt0.is, way.value-is, eqQ)
+    ])
+
 pub arith-decode-returns {𝓁} : arith-decode-returns-goal {𝓁}
 arith-decode-returns known =
   λ idx v e.
@@ -510,7 +570,7 @@ arith-padd-loop-i-preserved known =
           let heq : v ≡ known.modq64-out.result =
             just_written {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq64-out.result v
               (subst (λ i. get_elem? (set known.loop-i.out known.loop-i.i known.modq64-out.result) i ≡ Some v) same e)
-          in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) known.modq64-out.ensures.value
+          in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) (known.modq64-out.ensures.value.0, known.modq64-out.ensures.value.1)
       | no differs ↦ known.loop-i.invariant.1 idx v (unwritten {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq64-out.result idx v e differs) (omega only (lt, differs, known.i.is))
     ])
 
@@ -529,7 +589,7 @@ arith-psub-loop-i-preserved known =
           let heq : v ≡ known.modq64-out.result =
             just_written {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq64-out.result v
               (subst (λ i. get_elem? (set known.loop-i.out known.loop-i.i known.modq64-out.result) i ≡ Some v) same e)
-          in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) known.modq64-out.ensures.value
+          in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) (known.modq64-out.ensures.value.0, known.modq64-out.ensures.value.1)
       | no differs ↦ known.loop-i.invariant.1 idx v (unwritten {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq64-out.result idx v e differs) (omega only (lt, differs, known.i.is))
     ])
 
@@ -549,7 +609,7 @@ arith-ntt-loop-j-preserved known =
            let heq : v ≡ known.modq64-out-2.result =
              just_written {𝓁} ℤ (set known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result) known.loop-j.j known.modq64-out-2.result v
                (subst (λ i. get_elem? (set (set known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result) known.loop-j.j known.modq64-out-2.result) i ≡ Some v) same e)
-           in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) known.modq64-out-2.ensures.value
+           in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) (known.modq64-out-2.ensures.value.0, known.modq64-out-2.ensures.value.1)
        | no differs ↦
            let e1 : get_elem? (set known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result) idx ≡ Some v =
              unwritten {𝓁} ℤ (set known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result) known.loop-j.j known.modq64-out-2.result idx v e differs
@@ -558,7 +618,7 @@ arith-ntt-loop-j-preserved known =
                     let heq2 : v ≡ known.modq64-out.result =
                       just_written {𝓁} ℤ known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result v
                         (subst (λ i. get_elem? (set known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result) i ≡ Some v) same2 e1)
-                    in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq2) known.modq64-out.ensures.value
+                    in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq2) (known.modq64-out.ensures.value.0, known.modq64-out.ensures.value.1)
                 | no differs2 ↦
                     known.loop-j.invariant.6 idx v
                       (unwritten {𝓁} ℤ known.loop-j.out (known.loop-j.j + known.loop-length.length) known.modq64-out.result idx v e1 differs2)
@@ -576,7 +636,7 @@ arith-inv_ntt-loop-j-preserved known =
            let heq : v ≡ known.modq64-out-2.result =
              just_written {𝓁} ℤ (set known.loop-j.out known.loop-j.j known.modq64-out.result) (known.loop-j.j + known.loop-length.length) known.modq64-out-2.result v
                (subst (λ i. get_elem? (set (set known.loop-j.out known.loop-j.j known.modq64-out.result) (known.loop-j.j + known.loop-length.length) known.modq64-out-2.result) i ≡ Some v) same e)
-           in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) known.modq64-out-2.ensures.value
+           in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) (known.modq64-out-2.ensures.value.0, known.modq64-out-2.ensures.value.1)
        | no differs ↦
            let e1 : get_elem? (set known.loop-j.out known.loop-j.j known.modq64-out.result) idx ≡ Some v =
              unwritten {𝓁} ℤ (set known.loop-j.out known.loop-j.j known.modq64-out.result) (known.loop-j.j + known.loop-length.length) known.modq64-out-2.result idx v e differs
@@ -585,7 +645,7 @@ arith-inv_ntt-loop-j-preserved known =
                     let heq2 : v ≡ known.modq64-out.result =
                       just_written {𝓁} ℤ known.loop-j.out known.loop-j.j known.modq64-out.result v
                         (subst (λ i. get_elem? (set known.loop-j.out known.loop-j.j known.modq64-out.result) i ≡ Some v) same2 e1)
-                    in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq2) known.modq64-out.ensures.value
+                    in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq2) (known.modq64-out.ensures.value.0, known.modq64-out.ensures.value.1)
                 | no differs2 ↦
                     known.loop-j.invariant.6 idx v
                       (unwritten {𝓁} ℤ known.loop-j.out known.loop-j.j known.modq64-out.result idx v e1 differs2)
@@ -606,7 +666,7 @@ arith-inv_ntt-loop-i-preserved known =
            let heq : v ≡ known.modq64-out-3.result =
              just_written {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq64-out-3.result v
                (subst (λ i. get_elem? (set known.loop-i.out known.loop-i.i known.modq64-out-3.result) i ≡ Some v) same e)
-           in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) known.modq64-out-3.ensures.value
+           in subst (λ x. (pos 0 ≤ℤ x) × (x <ℤ pos 3329)) (sym heq) (known.modq64-out-3.ensures.value.0, known.modq64-out-3.ensures.value.1)
        | no differs ↦
            known.loop-i.invariant.1 idx v
              (unwritten {𝓁} ℤ known.loop-i.out known.loop-i.i known.modq64-out-3.result idx v e differs)

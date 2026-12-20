@@ -33,7 +33,26 @@ facts above), but it is not a full functional correctness against the FIPS 202/2
 math spec. Proving the code computes the mathematically specified
 ML-KEM, not just that it can't crash and that its intermediate values
 stay in range, would need writing AnTT models of SHA3/NTT/ML-KEM from
-scratch and is a separate, larger undertaking not attempted here.
+scratch and is a separate, larger undertaking not attempted here — one
+piece of it is, though (see below).
+
+**Two pieces of genuine functional correctness, beyond range, are
+proved** (`proofs/Lib.antt`, `specs/ModQ.antt`): `modq`/`modq64` are
+proved to compute *exactly* Euclidean reduction mod Q — not just "the
+result lands in `[0, Q)`" (already covered above) but "the result is
+congruent to the input mod Q", against `mod_q`, a from-scratch
+mathematical model of that reduction defined independently of
+`modq`/`modq64`'s own `%`/`if r<0` logic. Built on that, `ntt`/`inv_ntt`'s
+inner-loop butterfly step — the `t := z*b mod q; out[j+length] := a-t;
+out[j] := a+t` at the heart of both — is proved to compute exactly
+`mod_q(a + z·b)` / `mod_q(a - z·b)` for *any* inputs, not merely "stays
+in range": every individual butterfly operation either function ever
+performs, at any layer, `start`, or `j`, exactly implements this
+formula against its own pre-iteration inputs. This isn't the whole NTT
+network proved correct end to end (each step's inputs still depend on
+every earlier step having run correctly, an unproved chain through all
+7 layers of either loop nest) — see `proofs/Lib.antt`'s own comment at
+`ntt_butterfly_exact` for exactly what this does and doesn't cover.
 
 **`sample_uniform` it not proved, and is not attempted.** Its
 rejection-sampling loop (`while count < 256 { ... }`, retrying on

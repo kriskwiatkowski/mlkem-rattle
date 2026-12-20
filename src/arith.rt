@@ -20,13 +20,23 @@ const ROOT: i32 = 17;
 ghost { from RattleIntegers.Integer use pos, ◌<ℤ◌, ◌≤ℤ◌ };
 ghost { from native.List use get_elem? };
 ghost { from RattleGenerated.Prelude use List };
+ghost { from Rattle.mlkem_arith.specs.ModQ use mod_q };
 
 // `modulus` is always Q (3329) at every call site below; stated as a
 // contract rather than specialized, per this crate's parameter-set
 // convention (see root CLAUDE.md-equivalent in rattle-mlkem-port-notes.md).
+//
+// The second `ensures` conjunct is this function's *exact* value, not
+// just its range (already the first conjunct): `mod_q` (specs/ModQ.antt)
+// is a from-scratch mathematical model of Euclidean reduction, defined
+// independently of this function's own `%`/`if r<0` logic and proved to
+// agree with it. Guarded by `modulus ≡ 3329` since `mod_q` only models
+// reduction by Q specifically (every call site here passes `Q` literally,
+// so the guard is always trivially true where it's actually used) -- see
+// the crate README's "Proof status" section.
 pub(crate) fn modq(x: i32, modulus: i32) -> i32
     requires { (pos 0 <ℤ modulus) × (modulus ≤ℤ pos 1000000) }
-    ensures { (pos 0 ≤ℤ result) × (result <ℤ modulus) }
+    ensures { (pos 0 ≤ℤ result) × (result <ℤ modulus) × (modulus ≡ types.Q → result ≡ mod_q x) }
 {
     let r = x % modulus;
     if r < 0 { r + modulus } else { r }
@@ -34,7 +44,7 @@ pub(crate) fn modq(x: i32, modulus: i32) -> i32
 
 pub(crate) fn modq64(x: i64, modulus: i32) -> i32
     requires { (pos 0 <ℤ modulus) × (modulus ≤ℤ pos 1000000) }
-    ensures { (pos 0 ≤ℤ result) × (result <ℤ modulus) }
+    ensures { (pos 0 ≤ℤ result) × (result <ℤ modulus) × (modulus ≡ types.Q → result ≡ mod_q x) }
 {
     let r = (x % (modulus as i64)) as i32;
     if r < 0 { r + modulus } else { r }
